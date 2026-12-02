@@ -396,10 +396,22 @@ class Instance:
             return "progress", view
         view["inputSchema"] = self.doc["activities"][self.name]["input"]
         view["input"] = self.inputs.copy()
+        refs = []
+        materials = {"results": {}, "facts": {}, "resources": []}
         if self.context:
             view["input"], refs, materials = self.project_fields(view["inputSchema"], self.inputs, self.name, self.inputs)
-            if materials["results"] or materials["facts"]:
-                view["materials"] = materials
+        if self.rework:
+            joined = self.context.joined if self.context else None
+            original = self.readable_material("resultId", self.rework["base"], self.name, self.inputs, joined)
+            if original is not None:
+                baseline_refs, baseline_materials = original
+                refs.extend(baseline_refs)
+                materials["results"].update(baseline_materials["results"])
+                materials["facts"].update(baseline_materials["facts"])
+                view["rework"] = self.rework
+        if materials["results"] or materials["facts"]:
+            view["materials"] = materials
+        if self.context:
             view.update(self.context.project(self.name, self.inputs, actor, refs, materials["results"]))
         return "work", view
 
@@ -433,7 +445,7 @@ class Instance:
                 return ("rejected" if from_candidate else "invalidated"), None
             inputs = original["input"].copy()
             sources = {key: edge["base"] for key in inputs}
-            rework = (original["output"], set(edge["edit"]))
+            rework = {"base": base, "edit": edge["edit"], "reason": reason}
         else:
             return None, None
         if self.context:
@@ -455,12 +467,9 @@ class Instance:
                     failure = failure or "rejected"
                 else:
                     failure = "invalidated"
-            if rework is not None:
-                baseline = rework[0]
-                types = self.ports_for(self.doc["activities"][destination]["output"], baseline)
-                if any(not self.can_deliver(t, baseline[k.removesuffix("?")], destination, inputs, joined, prospective)
-                       for k, t in types.items() if k.removesuffix("?") in baseline):
-                    return "invalidated", None
+            if rework is not None and not self.can_deliver("resultId", rework["base"], destination, inputs, joined,
+                                                         prospective):
+                return "invalidated", None
             if failure:
                 return failure, None
         return None, (destination, inputs, rework)
@@ -524,7 +533,8 @@ class Instance:
 
         output = event["output"]
         if self.rework and isinstance(output, dict):
-            baseline, editable = self.rework
+            baseline = self.results[self.rework["base"]]["output"]
+            editable = set(self.rework["edit"])
             if any(k not in editable and not equal(baseline.get(k, MISSING), v) for k, v in output.items()):
                 return finish("rejected")
             output = {**baseline, **output}
@@ -648,11 +658,11 @@ def matches_rows(expected, rows):
 
 
 def check_work_view(expected, actual):
-    only(expected, {"input", "inputSchema", "actions", "items", "pinned", "contextReceipt", "materials"})
+    only(expected, {"input", "inputSchema", "actions", "items", "pinned", "contextReceipt", "materials", "rework"})
     for key, value in expected.items():
         if key in ("input", "inputSchema"):
             matched = equal(value, actual.get(key, {}))
-        elif key in ("contextReceipt", "materials"):
+        elif key in ("contextReceipt", "materials", "rework"):
             matched = equal(value, actual.get(key))
         elif key == "actions":
             matched = isinstance(value, list) and sorted(value) == sorted(actual.get(key, []))

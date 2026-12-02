@@ -50,9 +50,9 @@ class PublishedReplayTests(unittest.TestCase):
         case = next(row for row in cases if row["name"] == "reject-unreadable-handoff-and-correct")
         return task, case["start"], {event["key"]: event for event in case["events"]}
 
-    def check_variant(self, task, start, events, states, outcomes):
+    def check_variant(self, task, start, events, states, outcomes, *, final=None):
         case = {"name": self.id(), "start": start, "events": events,
-                "expect": states, "outcomes": outcomes, "final": None}
+                "expect": states, "outcomes": outcomes, "final": final}
         with TemporaryDirectory() as temp:
             definition, vectors = Path(temp) / "task.json", Path(temp) / "vectors.json"
             definition.write_text(json.dumps(task), encoding="utf-8")
@@ -204,6 +204,121 @@ class PublishedReplayTests(unittest.TestCase):
         self.check_variant(task, start, [event["release-issue"], event["corrected-handoff"], submit, read],
                            ["OPEN:inspect:1"] * 2 + ["OPEN:resolve:1"] + ["OPEN:deliver:1"] * 2,
                            ["registered", "accepted", "accepted", "work"])
+
+    def test_three_roles_resume_the_same_issue_from_two_returned_work_items(self):
+        def activity(assignee, goal, inputs, output, routes):
+            return {"assignee": assignee, "goal": goal, "execution": {"kind": "rule"},
+                    "input": inputs, "output": output, "routes": routes}
+
+        def forward(target, **mapping):
+            return {"default": {"next": target, "with": mapping}}
+
+        edit = ["reading", "checked"]
+        send_back = {"when": ["out.kind", "eq", "return"], "exit": {
+            "return": "draft", "base": "in.draft", "edit": edit, "reason": "out.reason",
+        }}
+        review_inputs = {"item": "ref", "draft": "resultId"}
+        task = {
+            "protocolVersion": "1.1", "taskId": "three-role-return",
+            "goal": "Review and deliver the resolution of the assigned issue.",
+            "roles": ["writer", "reviewer", "approver"],
+            "distinctRoles": [["writer", "reviewer"], ["writer", "approver"], ["reviewer", "approver"]],
+            "start": {"input": {}, "activity": "intake"},
+            "activities": {
+                "intake": activity("writer", "Register the assigned issue.", {}, {"item": "ref"},
+                                   [forward("draft", item="out.item")]),
+                "draft": activity("writer", "Revise the evidence and reading.", {"item": "ref"},
+                                  {"issue": "ref", "reading": "text", "checked": "ref"},
+                                  [forward("review", item="in.item", draft="result")]),
+                "review": activity("reviewer", "Review the supporting evidence.", review_inputs,
+                                   {"variants": {"return": {"reason": "text"}, "forward": {}}},
+                                   [send_back, forward("approve", item="in.item", draft="in.draft")]),
+                "approve": activity("approver", "Approve the assigned issue or ask for revision.",
+                                    review_inputs, {"variants": {
+                                        "return": {"reason": "text"},
+                                        "accept": {"checked": "ref", "summary": "text"},
+                                    }}, [send_back, {
+                                        **forward("deliver", item="in.item", decision="result"),
+                                        "settle": {"entry": "dispute", "from": "in.item",
+                                                   "versionFrom": "out.checked", "at": "accept"},
+                                    }]),
+                "deliver": activity("approver", "Read the closure and deliver the resolution.",
+                                    {"item": "ref", "decision": "resultId"}, {}, [{"default": {"end": "in.decision"}}]),
+            },
+        }
+        task["sharedContext"] = {
+            "scopes": {}, "entries": {"dispute": {"scope": "$root", "kind": "issue", "valueType": "text"}},
+            "activities": {name: {"read": ["dispute"], "register": ["dispute"]} for name in task["activities"]},
+        }
+        start = {"input": {}, "bindings": {"writer": "A", "reviewer": "B", "approver": "C"}}
+        events, outcomes, states = [], [], ["OPEN:intake:1"]
+
+        def step(op, actor, key, outcome, position=None, **fields):
+            events.append({"op": op, "actor": actor, "key": key, **fields})
+            outcomes.append(outcome)
+            states.append(position or states[-1])
+
+        def register(actor, name, value, business_key="day-69"):
+            step("registerContext", actor, name, "registered", entry="dispute",
+                 businessKey=business_key, value=value, **{"as": name})
+            return {"$context": name}
+
+        def submit(actor, key, output, position=None, outcome="accepted"):
+            step("submit", actor, key, outcome, position, output=output)
+
+        def materials(results):
+            return {"results": results, "facts": {}, "resources": []}
+
+        def returned(key, base, draft, reason, current, *historical):
+            step("getWork", "A", key, "work", expectWork={
+                "input": {"item": first},
+                "rework": {"base": base, "edit": edit, "reason": reason},
+                "materials": materials({base: draft}),
+                "items": [{"ref": current, "state": "open"}, {"ref": other, "state": "open"}],
+                "pinned": [{"ref": ref} for ref in historical],
+            })
+
+        first = register("A", "issue-v1", "Check the reading for day 69.")
+        submit("A", "assign-issue", {"item": first}, "OPEN:draft:1")
+        initial_draft = {"issue": first, "checked": first, "reading": "Initial reading."}
+        submit("A", "first-draft", initial_draft, "OPEN:review:1")
+        second = register("B", "issue-v2", "Use the corrected scale.")
+        other = register("B", "unrelated-issue", "A separate reading is disputed.", business_key="day-68")
+        first_reason = "Recheck the scale."
+        submit("B", "review-return", {"kind": "return", "reason": first_reason}, "OPEN:draft:2")
+        returned("read-first-return", "R2", initial_draft, first_reason, second, first)
+        step("getWork", "B", "read-other-assignee-return", "progress", expectWork={
+            "rework": None, "materials": None, "input": {}, "items": [], "pinned": [],
+        })
+        submit("A", "replace-fixed-issue", {"issue": other}, outcome="rejected")
+        revised = {"checked": second, "reading": "Corrected scale applied."}
+        submit("A", "second-draft", revised, "OPEN:review:2")
+        submit("B", "forward-revision", {"kind": "forward"}, "OPEN:approve:1")
+        third = register("C", "issue-v3", "Confirm the selected bar.")
+        second_reason = "Verify the exact bar."
+        submit("C", "approval-return", {"kind": "return", "reason": second_reason}, "OPEN:draft:3")
+        # Version 2 is reachable only through the returned baseline's checked field.
+        returned("read-second-return", "R4", {**initial_draft, **revised}, second_reason, third, first, second)
+        submit("A", "third-draft", {"checked": third, "reading": "Selected bar verified."}, "OPEN:review:3")
+        submit("B", "forward-final-draft", {"kind": "forward"}, "OPEN:approve:2")
+        approved = {"kind": "accept", "checked": third, "summary": "Verified after both corrections."}
+        submit("C", "close-other-issue", {**approved, "checked": other}, outcome="rejected")
+        submit("C", "accept-assigned-issue", approved, "OPEN:deliver:1")
+        submit("C", "accept-assigned-issue", approved, "OPEN:deliver:1")
+        step("getWork", "C", "verify-closure", "work", expectWork={
+            "input": {"item": first, "decision": "R9"}, "rework": None,
+            "items": [{"ref": {**third, "version": 4}, "state": "closed",
+                       "settledBy": {"instanceId": "I1", "resultId": "R9"}},
+                      {"ref": other, "state": "open"}],
+            "materials": materials({"R9": approved}),
+        })
+        submit("C", "deliver-resolution", {}, "DONE")
+        step("getWork", "C", "read-delivered-resolution", "progress", expectWork={
+            "materials": materials({"R9": approved, "R10": {}}),
+            "pinned": [{"ref": third}], "actions": [], "rework": None,
+        })
+        self.check_variant(task, start, events, states, outcomes,
+                           final={**approved, "checked": {"id": "C1", "version": 3}})
 
 
 if __name__ == "__main__":

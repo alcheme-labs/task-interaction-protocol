@@ -316,10 +316,11 @@ class Instance {
     if (own(exit, 'next')) {
       this.open(exit.next, prepared.input ?? mappedInputs(exit.with, context));
     } else if (own(exit, 'return')) {
-      const base = this.results.get(valueOf(exit.base, context));
+      const base = valueOf(exit.base, context);
+      const original = this.results.get(base);
       const reason = valueOf(exit.reason, context);
-      requireThat(base && base.activity === exit.return && text(reason), 'invalid result or reason for rework');
-      this.open(exit.return, prepared.input ?? base.input, {base, edit: new Set(exit.edit), reason});
+      requireThat(original && original.activity === exit.return && text(reason), 'invalid result or reason for rework');
+      this.open(exit.return, prepared.input ?? original.input, {base, edit: new Set(exit.edit), reason});
     } else if (own(exit, 'wait')) {
       const name = exit.wait;
       const spec = this.definition.waits[name];
@@ -400,10 +401,13 @@ class Instance {
     if (p.kind !== 'open' || actor !== this.start.bindings[this.definition.activities[p.activity].assignee]) {
       return {outcome: 'progress', ...lookup};
     }
-    const {input, material} = this.readInput(p);
+    const {input, material = emptyMaterials()} = this.readInput(p);
+    const baseline = p.rework && this.material(p.binding, 'resultId', p.rework.base);
+    if (baseline) addMaterials(material, baseline);
     const inputSchema = this.definition.activities[p.activity].input;
     return {outcome: 'work', input, inputSchema, ...lookup,
-      ...(this.context && {...materialView(material), ...this.context.projection(p.binding, material)})};
+      ...(baseline && {rework: {base: p.rework.base, edit: [...p.rework.edit], reason: p.rework.reason}}),
+      ...materialView(material), ...(this.context && this.context.projection(p.binding, material))};
   }
 
   submit(event) {
@@ -445,7 +449,7 @@ class Instance {
     };
     let output = event.output;
     if (p.rework && object(output)) {
-      const previous = p.rework.base.output;
+      const previous = this.results.get(p.rework.base).output;
       const permitted = Object.entries(output).every(([field, v]) =>
         p.rework.edit.has(field) || (own(previous, field) && equal(previous[field], v)));
       output = permitted ? {...previous, ...output} : undefined;
@@ -561,12 +565,11 @@ function matchRows(expected, actual) {
 }
 
 function checkWork(expected, view, label) {
-  fixtureFields(expected, ['input', 'inputSchema', 'items', 'pinned', 'actions', 'contextReceipt', 'materials']);
+  fixtureFields(expected, ['input', 'inputSchema', 'items', 'pinned', 'actions', 'contextReceipt', 'materials', 'rework']);
   for (const [key, value] of Object.entries(expected)) {
     let matches;
     if (key === 'input' || key === 'inputSchema') matches = equal(value, view[key] ?? {});
-    else if (key === 'contextReceipt') matches = equal(value, view.contextReceipt ?? null);
-    else if (key === 'materials') matches = equal(value, view.materials ?? null);
+    else if (key === 'contextReceipt' || key === 'materials' || key === 'rework') matches = equal(value, view[key] ?? null);
     else if (key === 'actions') matches = Array.isArray(value) && equal([...value].sort(), [...(view.actions ?? [])].sort());
     else matches = matchRows(value, view[key] ?? []);
     requireThat(matches, label + ': getWork ' + key + ' differs: expected ' +
