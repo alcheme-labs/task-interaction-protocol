@@ -44,11 +44,143 @@ class PublishedReplayTests(unittest.TestCase):
                 with self.subTest(version=version, locale=locale):
                     self.check_replays(directory / task_file, directory / "conformance.json")
 
+    def test_plain_11_work_reads_mapped_result_fact_and_final_delivery(self):
+        directory = ROOT / "examples" / "en"
+        task = json.loads((directory / "review.task.json").read_text(encoding="utf-8"))
+        task["protocolVersion"] = "1.1"
+        case = json.loads((directory / "conformance.json").read_text(encoding="utf-8"))["cases"][1]
+        draft, signal, approval = (case["events"][index] for index in (0, 5, -1))
+        ready = {**signal, "version": 2**53 - 1}
+        too_large = {**signal, "key": "unsafe-version", "version": 2**53}
+        materials = {"results": {"R1": draft["output"]}, "facts": {"F1": ready["fact"]}, "resources": []}
+        read = {"op": "getWork", "actor": "P2", "key": "read-draft", "expectWork": {
+            "input": {"item": "R1", "evidence": "F1"}, "materials": materials,
+        }}
+        deliver = {"op": "getWork", "actor": "P2", "key": "read-delivery", "expectWork": {
+            "materials": {"results": {"R1": draft["output"], "R2": approval["output"]}, "facts": {}, "resources": []},
+        }}
+        self.check_variant(task, case["start"], [draft, too_large, ready, read, approval, deliver],
+                           ["OPEN:draft:1", "WAIT:confirmation", "WAIT:confirmation",
+                            "OPEN:review:1", "OPEN:review:1", "DONE", "DONE"],
+                           ["accepted", "INVALID_FACT", "resumed", "work", "accepted", "progress"],
+                           final=draft["output"])
+
     def handoff_example(self):
         task = json.loads((EXAMPLE / "shared-context.task.json").read_text(encoding="utf-8"))
         cases = json.loads((EXAMPLE / "conformance.json").read_text(encoding="utf-8"))["cases"]
         case = next(row for row in cases if row["name"] == "reject-unreadable-handoff-and-correct")
         return task, case["start"], {event["key"]: event for event in case["events"]}
+
+    def test_fresh_role_reads_registration_inputs_and_both_original_receipts(self):
+        task, start, event = self.handoff_example()
+        entries = task["sharedContext"]["entries"]
+        entries["observations"]["valueType"] = "bool"
+        names = task["sharedContext"]["activities"]["inspect"]["register"]
+        read = {"op": "getWork", "actor": "P1", "key": "read-first-work", "expectWork": {
+            "actions": names, "items": [{"entry": "brief"}],
+            "actionInputs": {name: {key: entries[name][key] for key in ("kind", "valueType")} for name in names},
+        }}
+        register = event["release-issue"]
+        submit = {**event["corrected-handoff"], "key": register["key"]}
+        lookup = {"op": "getWork", "actor": "P1", "key": "recover-receipts", "requestId": register["key"],
+                  "expectWork": {
+                      "contextReceipt": {"requestId": register["key"], "outcome": "registered",
+                                         "ref": {"$context": register["as"]}},
+                      "receipt": {"requestId": register["key"], "attemptId": "A1", "outcome": {
+                          "kind": "accepted", "resultId": "R1", "transitionId": "T2", "appliedSeq": 2,
+                      }},
+                      "actionInputs": None,
+                  }}
+        other = {**lookup, "actor": "P2", "key": "cannot-read-original-receipts",
+                 "expectWork": {"receipt": None, "contextReceipt": None}}
+        unknown = {**lookup, "key": "read-unknown", "requestId": "unknown", "expectWork": other["expectWork"]}
+        self.check_variant(task, start, [read, register, submit, lookup, other, submit, unknown],
+                           ["OPEN:inspect:1"] * 3 + ["OPEN:resolve:1"] * 5,
+                           ["work", "registered", "accepted", "progress", "work", "accepted", "progress"])
+
+    def test_material_report_preserves_inputs_until_an_approved_handoff(self):
+        """Exercise version binding with shared entries in the local replay profile."""
+        def activity(role, instructions, inputs, output, edge):
+            return {"assignee": role, "goal": instructions, "execution": {"kind": "rule"},
+                    "input": inputs, "output": output, "routes": [{"default": edge}]}
+
+        ports = {"source": "ref", "draft": "ref", "appendix": "ref"}
+        inherited = {name: f"in.{name}" for name in ports}
+        task = {
+            "protocolVersion": "1.1", "taskId": "approve-material-change",
+            "goal": "Keep three assigned materials fixed until a new draft is approved.",
+            "roles": ["preparer", "editor", "approver"], "distinctRoles": [["editor", "approver"]],
+            "start": {"input": {}, "activity": "prepare"},
+            "activities": {
+                "prepare": activity("preparer", "Bind the material versions.", {}, ports,
+                                    {"next": "review", "with": {name: f"out.{name}" for name in ports}}),
+                "review": activity("editor", "Report changed material under change and send it to the approver.", ports,
+                                   {"report": "ref", "proposedDraft": "ref"}, {"next": "approve", "with": {
+                                       **inherited, "report": "out.report", "proposedDraft": "out.proposedDraft",
+                                   }}),
+                "approve": activity("approver", "Decide whether to adopt the proposed draft.",
+                                    {**ports, "report": "ref", "proposedDraft": "ref"}, {"approvedDraft": "ref"},
+                                    {"next": "edit", "with": {**inherited, "draft": "out.approvedDraft",
+                                                               "approval": "result", "report": "in.report"}}),
+                "edit": activity("editor", "Use the approved draft, keeping the other inputs fixed.",
+                                 {**ports, "approval": "resultId", "report": "ref"}, {"finished": "bool"}, {"end": "result"}),
+            },
+            "sharedContext": {"scopes": {}, "entries": {
+                **{name: {"scope": "$root", "kind": "value", "valueType": "text"} for name in ports},
+                "change": {"scope": "$root", "kind": "evidence", "valueType": "text"},
+            }, "activities": {
+                "prepare": {"read": list(ports), "register": list(ports)},
+                "review": {"read": [*ports, "change"], "register": ["change"]},
+                "approve": {"read": [*ports, "change"]}, "edit": {"read": [*ports, "change"]},
+            }},
+        }
+        start = {"bindings": {"preparer": "P1", "editor": "P2", "approver": "P3"}, "input": {}}
+
+        def register(actor, entry, key, value, **fields):
+            return {"op": "registerContext", "actor": actor, "entry": entry, "key": key,
+                    "value": value, "businessKey": entry, "as": key, **fields}
+
+        def submit(actor, key, output, **fields):
+            return {"op": "submit", "actor": actor, "key": key, "output": output, **fields}
+
+        def read(actor, key, **expectation):
+            return {"op": "getWork", "actor": actor, "key": key, "expectWork": expectation}
+
+        original = {name: {"$context": name} for name in ports}
+        current = {"$context": "draft-new"}
+        report = {"$context": "report-change"}
+        pinned = [{"entry": "draft", "ref": original["draft"], "value": "Original draft."}]
+        approve = {"approvedDraft": current}
+        final = {"finished": True}
+        self.check_variant(task, start, [
+            register("P1", "source", "source", "Reference manuscript."),
+            register("P1", "draft", "draft", "Original draft."),
+            register("P1", "appendix", "appendix", "Original appendix."),
+            register("P1", "draft", "draft-new", "Draft with corrected figures.", expectedVersion=1),
+            submit("P1", "assign-materials", original),
+            read("P2", "read-assignment", input=original, pinned=pinned,
+                 actionInputs={"change": {"kind": "evidence", "valueType": "text"}}),
+            submit("P2", "try-bypassing-approval", approve),
+            register("P2", "change", "report-change", "The new draft changes the reported figures.",
+                     basis=[original["draft"], current]),
+            {**read("P2", "read-report-receipt", input=original, pinned=pinned, contextReceipt={
+                "requestId": "report-change", "outcome": "registered", "ref": report,
+            }), "requestId": "report-change"},
+            submit("P2", "ask-for-approval", {"report": report, "proposedDraft": current},
+                   basis=[original["draft"], current, report]),
+            read("P3", "review-proposal", input={**original, "report": report, "proposedDraft": current},
+                 items=[{"entry": name} for name in ports] + [{
+                     "entry": "change", "ref": report, "basis": [original["draft"], current],
+                 }]),
+            submit("P2", "try-approving-as-editor", approve),
+            submit("P3", "approve-new-draft", approve, basis=[current, report]),
+            read("P2", "read-approved-handoff", input={**original, "draft": current, "approval": "R3", "report": report},
+                 materials={"results": {"R3": approve}, "facts": {}, "resources": []}),
+            submit("P2", "finish-editing", final, basis=[original["source"], current, original["appendix"]]),
+        ], ["OPEN:prepare:1"] * 5 + ["OPEN:review:1"] * 5 + ["OPEN:approve:1"] * 3 + ["OPEN:edit:1"] * 2 + ["DONE"],
+           ["registered"] * 4 + ["accepted", "work", "rejected", "registered", "work", "accepted",
+                                  "work", "FORBIDDEN", "accepted", "work", "accepted"],
+           final=final)
 
     def check_variant(self, task, start, events, states, outcomes, *, final=None):
         case = {"name": self.id(), "start": start, "events": events,
@@ -103,6 +235,7 @@ class PublishedReplayTests(unittest.TestCase):
             edge = route.get("exit") or route["default"]
             edge["with"] = {"bundle": "result"}
         resolve["input"] = {"bundle": "resultId"}
+        task["sharedContext"]["activities"]["resolve"].pop("register")
         resolve["routes"] = [{
             "default": {"next": "deliver", "with": {"item": "out.settledItem", "decision": "result"}},
             "settle": {"entry": "dispute", "from": "out.settledItem", "at": "accept"},
@@ -152,11 +285,14 @@ class PublishedReplayTests(unittest.TestCase):
                             "entry": "observations", "businessKey": "axis", "value": "Inspection", "as": "inherited"}
         handoff = {**event["corrected-handoff"], "output": {**event["corrected-handoff"]["output"], "carried": inherited}}
         record_fresh = {**record_inherited, "actor": "P2", "key": "resolve-observation", "value": "Review", "as": "fresh"}
+        another_issue = {**event["release-issue"], "key": "another-issue", "businessKey": "day-70", "as": "other"}
         submit = {"op": "submit", "actor": "P2", "key": "handoff-two-unreadable-fields",
                   "output": {"conclusion": "Checked the reading.", "settledItem": issue, "newEvidence": fresh}}
+        wrong_issue = {**submit, "key": "wrong-issue", "output": {**submit["output"], "settledItem": {"$context": "other"}}}
         read = {"op": "getWork", "actor": "P2", "key": "read-unsettled-issue", "expectWork": {
             "input": {"item": issue, "carried": inherited},
             "items": [{"entry": "brief"}, {"entry": "dispute", "ref": issue, "state": "open", "settledBy": None},
+                      {"entry": "dispute", "ref": {"$context": "other"}, "state": "open", "settledBy": None},
                       {"entry": "observations", "ref": inherited}, {"entry": "observations", "ref": fresh}],
         }}
         original_ports = deliver["input"].copy()
@@ -164,9 +300,10 @@ class PublishedReplayTests(unittest.TestCase):
             with self.subTest(first_failed_port=first):
                 deliver["input"] = {**original_ports, first: "ref", second: "ref"}
                 self.check_variant(task, start,
-                    [event["release-issue"], record_inherited, handoff, record_fresh, submit, submit, read],
-                    ["OPEN:inspect:1"] * 3 + ["OPEN:resolve:1"] * 5,
-                    ["registered", "registered", "accepted", "registered", "invalidated", "invalidated", "work"])
+                    [event["release-issue"], another_issue, record_inherited, handoff, record_fresh, wrong_issue, submit, submit, read],
+                    ["OPEN:inspect:1"] * 4 + ["OPEN:resolve:1"] * 6,
+                    ["registered", "registered", "registered", "accepted", "registered",
+                     "invalidated", "invalidated", "invalidated", "work"])
 
     def test_inserting_an_earlier_exit_does_not_move_settlement(self):
         task, start, event = self.handoff_example()

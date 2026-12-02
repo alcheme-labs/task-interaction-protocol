@@ -274,7 +274,15 @@ export class ReplayContext {
       if (row.basis) pending.push(...row.basis);
     }
     const actions = terminal ? [] : (binding.grant.register ?? []).filter(entry => this.canRegister(binding, entry));
-    return {items, actions, ...(pinned.length > 0 && {pinned})};
+    const view = {items, actions};
+    if (actions.length > 0) {
+      view.actionInputs = Object.fromEntries(actions.map(entry => {
+        const {kind, valueType} = this.rules.entries[entry];
+        return [entry, {kind, valueType}];
+      }));
+    }
+    if (pinned.length > 0) view.pinned = pinned;
+    return view;
   }
 
   settlement(binding, rule, candidate, assignedRefs) {

@@ -278,7 +278,13 @@ class SharedContext:
 
         items = [] if terminal else [snapshot(item.ref) for item in self.items.values()
                                     if self.can_read(item.ref, activity, inputs)]
-        view = {"items": items, "actions": [] if terminal else self.actions(activity, inputs)}
+        actions = [] if terminal else self.actions(activity, inputs)
+        view = {"items": items, "actions": actions}
+        if actions:
+            view["actionInputs"] = {
+                entry: {name: self.entries[entry][name] for name in ("kind", "valueType")}
+                for entry in actions
+            }
         # Follow only the edges actually released in each projected revision.
         seen = {(row["ref"]["id"], row["ref"]["version"]) for row in items}
         queue = list(material_refs)

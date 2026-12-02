@@ -141,12 +141,20 @@ class SharedContextWireTests(unittest.TestCase):
             "instanceId": "I", "definition": "published@1", "viewSeq": 1, "lifecycle": "running",
             "position": {"state": "ACTIVE", "phase": "OPEN", "workId": "W", "round": 1},
             "work": work, "allowedActions": ["registerContext", "submitResult"],
-            "context": {"actions": ["dispute"], "items": [{
+            "context": {"actions": ["dispute"], "actionInputs": {"dispute": {"kind": "issue", "valueType": "text"}},
+                        "items": [{
                 "entry": "dispute", "key": "day-69", "ref": {"id": "finding", "version": 1},
                 "kind": "issue", "state": "open", "value": "Check the unit."
             }]}
         }
         self.expect(True, envelope("1.1", "getWork", result=current))
+        self.expect(True, envelope("1.1", "getWork", result={**current, "context": {**current["context"], "items": []}}))
+        without_inputs = {key: value for key, value in current["context"].items() if key != "actionInputs"}
+        self.expect(False, envelope("1.1", "getWork", result={**current, "context": without_inputs}))
+        for action_inputs in ({}, {"dispute": {"kind": "issue"}}, {"dispute": {"kind": "issue", "valueType": "int"}}):
+            self.expect(False, envelope("1.1", "getWork", result={
+                **current, "context": {**current["context"], "actionInputs": action_inputs},
+            }))
         live_item = current["context"]["items"][0]
         source = {"instanceId": "I", "workId": "W", "round": 1}
         closing_result = {"instanceId": "I", "resultId": "R2"}
@@ -172,7 +180,10 @@ class SharedContextWireTests(unittest.TestCase):
         pending = {**current, "position": {**current["position"], "phase": "PENDING", "attemptId": "attempt"}}
         self.expect(False, envelope("1.1", "getWork", result=pending))
         self.expect(False, envelope("1.1", "getWork", result={**pending, "allowedActions": []}))
-        read_only = {**pending, "allowedActions": [], "context": {**pending["context"], "actions": []}}
+        self.expect(False, envelope("1.1", "getWork", result={
+            **pending, "allowedActions": [], "context": {**pending["context"], "actions": []},
+        }))
+        read_only = {**pending, "allowedActions": [], "context": {**without_inputs, "actions": []}}
         self.expect(True, envelope("1.1", "getWork", result=read_only))
         progress = {k: v for k, v in read_only.items() if k not in ("work", "context")}
         progress["position"] = {"state": "ACTIVE"}
@@ -211,6 +222,97 @@ class SharedContextWireTests(unittest.TestCase):
         self.expect(False, envelope("1.1", "getWork", result={**progress, "materials": materials, "context": context}))
         waiting = {**progress, "position": {"state": "WAITING_EXTERNAL", "waitId": "W"}}
         self.expect(False, envelope("1.1", "getWork", result={**waiting, "context": context}))
+
+    def test_work_materials_pair_each_exact_version_with_its_current_uses(self):
+        source = {"id": "manuscript-a", "version": 4}
+        draft = {"id": "manuscript-b", "version": 5}
+        appendix = {"id": "manuscript-c", "version": 2}
+        earlier = {**draft, "version": 4}
+        newer = {**source, "version": 5}
+        work = {
+            "activityId": "revise", "assignee": {"role": "editor", "actor": {"kind": "agent", "id": "P1"}},
+            "goal": "Read the reference and revise both drafts.",
+            "execution": {"kind": "rule", "instructions": "Report a relevant new version before changing the basis."},
+            "inputSchema": {"source": "ref", "draft": "ref", "comparison": "ref", "packet": "resultId"},
+            "input": {"source": source, "draft": draft, "comparison": draft, "packet": "R1"},
+            "output": {}, "checks": [], "rework": {"base": "R2", "edit": ["draft"], "reason": "Review the figures."},
+        }
+        read = {"kind": "capability", "name": "read-version"}
+        resources = [
+            {"ref": source, "read": read, "uses": [{"target": "in.source", "mode": "readVersion"}]},
+            {"ref": draft, "read": read, "uses": [
+                {"target": "in.draft", "mode": "readVersion"}, {"target": "in.draft", "mode": "replace"},
+                {"target": "in.comparison", "mode": "readVersion"},
+            ]},
+            {"ref": appendix, "read": read, "uses": [
+                {"target": "in.packet.appendix", "mode": "readVersion"},
+                {"target": "in.packet.appendix", "mode": "edit"},
+            ]},
+            {"ref": earlier, "read": read, "uses": [{"target": "rework.draft", "mode": "readVersion"}]},
+            {"ref": newer, "read": read},
+        ]
+        materials = {"results": {"R1": {"appendix": appendix}, "R2": {"draft": earlier}},
+                     "facts": {}, "resources": resources}
+        current = {
+            "instanceId": "I", "definition": "review-packet@1", "viewSeq": 2, "lifecycle": "running",
+            "position": {"state": "ACTIVE", "phase": "OPEN", "workId": "W", "round": 2},
+            "allowedActions": ["submitResult"], "work": work, "materials": materials,
+            "context": {"items": [{"entry": "observations", "key": "new-source", "kind": "evidence",
+                                  "ref": {"id": "observation", "version": 1}, "value": newer}], "actions": []},
+        }
+        self.expect(True, envelope("1.1", "getWork", result=current))
+        self.expect(False, envelope("1.0", "getWork", result=current))
+        bare = {**materials, "resources": [{"ref": row["ref"], "read": read} for row in resources]}
+        self.expect(True, envelope("1.1", "getWork", result={**current, "materials": bare}))
+        pending = {**current, "allowedActions": [], "position": {**current["position"],
+                   "phase": "PENDING", "attemptId": "A1"}}
+        self.expect(True, envelope("1.1", "getWork", result=pending))
+
+        for uses in ([], [{"target": "work.source", "mode": "readVersion"}],
+                     [{"target": "in.", "mode": "readVersion"}],
+                     [{"target": "in.source", "mode": "write"}],
+                     [{"target": "rework.draft", "mode": "replace"}],
+                     resources[0]["uses"] * 2):
+            with self.subTest(uses=uses):
+                malformed = {**materials, "resources": [{**resources[0], "uses": uses}]}
+                self.expect(False, envelope("1.1", "getWork", result={**current, "materials": malformed}))
+
+        terminal = {key: value for key, value in current.items() if key not in ("work", "context")}
+        terminal_materials = {"results": {"R2": {"draft": earlier}}, "facts": {}, "resources": [resources[3]]}
+        terminal.update(position={"state": "COMPLETED", "decisionResultId": "R2"}, allowedActions=[],
+                        materials=terminal_materials)
+        self.expect(False, envelope("1.1", "getWork", result=terminal))
+        deliver = {**terminal, "materials": {**terminal_materials, "resources": [{"ref": earlier, "read": read}]}}
+        self.expect(True, envelope("1.1", "getWork", result=deliver))
+        self.expect(True, envelope("1.0", "getWork", result=deliver))
+
+    def test_authorized_wait_can_read_a_confirmed_external_effect(self):
+        progress = {
+            "instanceId": "I", "definition": "published@1", "viewSeq": 3, "lifecycle": "cancelled",
+            "position": {"state": "WAITING_EXTERNAL", "waitId": "W"}, "allowedActions": [],
+        }
+        for effect in ({"status": "notApplied"},
+                       {"status": "applied", "factId": "F", "saved": {"id": "draft", "version": 4}}):
+            result = {**progress, "externalEffect": effect}
+            self.expect(True, envelope("1.1", "getWork", result=result))
+            self.expect(False, envelope("1.0", "getWork", result=result))
+            for position in ({"state": "WAITING_EXTERNAL"}, {"state": "COMPLETED"}):
+                self.expect(False, envelope("1.1", "getWork", result={**result, "position": position}))
+        for bad in ({"status": "unknown"}, {"status": "notApplied", "saved": {"id": "draft", "version": 4}}):
+            self.expect(False, envelope("1.1", "getWork", result={**progress, "externalEffect": bad}))
+        receipt = {"waitId": "W", "eventId": "E", "outcome": {"kind": "not_applied"}}
+        self.expect(True, envelope("1.1", "signal", result=receipt))
+        self.expect(False, envelope("1.0", "signal", result=receipt))
+        self.expect(False, envelope("1.1", "signal", result={
+            **receipt, "outcome": {**receipt["outcome"], "transitionId": "T4"},
+        }))
+
+    def test_state_signal_numeric_versions_use_the_portable_11_range(self):
+        signal = {"waitId": "W", "eventId": "E", "subject": "draft", "fact": {"ready": True}}
+        for version in ("1.0", "1.1"):
+            for source_version in (0, 2**53 - 1, "9007199254740992"):
+                self.expect(True, envelope(version, "signal", params={**signal, "sourceVersion": source_version}))
+            self.expect(version == "1.0", envelope(version, "signal", params={**signal, "sourceVersion": 2**53}))
 
     def test_submission_freezes_versioned_evidence(self):
         params = {

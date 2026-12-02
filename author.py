@@ -368,9 +368,9 @@ class Definition:
     def verify_settlement(self, name, rule, edge, scope, path):
         if self.context is None:
             invalid(path, "Route settlement requires sharedContext.")
-        readable = self.context["activities"].get(name, {}).get("read", [])
+        grant = self.context["activities"].get(name, {})
         entry = rule["entry"]
-        if entry not in readable or self.context["entries"][entry]["kind"] != "issue":
+        if entry not in grant.get("read", []) or self.context["entries"][entry]["kind"] != "issue":
             invalid(path + ("entry",), "Settlement requires a declared issue entry granted in read.")
         wait = edge.get("wait")
         if rule["at"] == "accept" and wait is not None:
@@ -382,6 +382,11 @@ class Definition:
             require_value(scope, rule["versionFrom"], Port("ref"), path + ("versionFrom",))
         if rule["at"] == "resume":
             unsupported(path + ("at",), "Local fixtures do not support sharedContext.externalSettlement.")
+        if entry not in grant.get("register", []) and not any(
+            port.kind in ("ref", *ID_TYPES) for port in self.inputs[name].values()
+        ):
+            invalid(path + ("from",), "This activity has no input that can carry the issue and no grant to register it.",
+                    "Map the issue or a result or fact containing it into this work, or grant registration for this entry.")
 
     def verify_shared_context(self):
         scopes = self.context["scopes"]

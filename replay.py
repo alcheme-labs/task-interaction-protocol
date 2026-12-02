@@ -351,8 +351,9 @@ class Instance:
         visible = values.copy()
         refs = []
         materials = {"results": {}, "facts": {}, "resources": []}
+        joined = self.context.joined if self.context else None
         for key, kind, value in self.typed_fields(declaration, values):
-            found = self.readable_material(kind, value, activity, inputs, self.context.joined)
+            found = self.readable_material(kind, value, activity, inputs, joined)
             if found is None:
                 del visible[key]
                 continue
@@ -378,7 +379,7 @@ class Instance:
             materials["facts"].update(nested["facts"])
             materials["results"][result_id] = visible
         view = {"materials": materials}
-        if refs:
+        if self.context and refs:
             view.update(self.context.project(activity, inputs, actor, refs, materials["results"], terminal=True))
         return view
 
@@ -390,16 +391,15 @@ class Instance:
             receipt = self.registration_receipt(actor, request_id)
             if receipt:
                 view["contextReceipt"] = receipt
-        if self.phase == "DONE" and self.context:
+            submission = self.submissions.get((actor, request_id))
+            if submission and "receipt" in submission:
+                view["receipt"] = submission["receipt"]
+        if self.phase == "DONE":
             view.update(self.read_terminal(actor))
         if self.phase != "OPEN" or actor != self.bindings[self.doc["activities"][self.name]["assignee"]]:
             return "progress", view
         view["inputSchema"] = self.doc["activities"][self.name]["input"]
-        view["input"] = self.inputs.copy()
-        refs = []
-        materials = {"results": {}, "facts": {}, "resources": []}
-        if self.context:
-            view["input"], refs, materials = self.project_fields(view["inputSchema"], self.inputs, self.name, self.inputs)
+        view["input"], refs, materials = self.project_fields(view["inputSchema"], self.inputs, self.name, self.inputs)
         if self.rework:
             joined = self.context.joined if self.context else None
             original = self.readable_material("resultId", self.rework["base"], self.name, self.inputs, joined)
@@ -507,9 +507,9 @@ class Instance:
         if actor not in self.bindings.values():
             return "NOT_VISIBLE"
         prior = self.submissions.get(key)
-        implicit_target = prior[0] if prior else (self.name, self.round)
+        implicit_target = prior["target"] if prior else (self.name, self.round)
         target = (event.get("activity", implicit_target[0]), event.get("round", implicit_target[1]))
-        seq = event.get("expectedViewSeq", prior[3] if prior else self.view_seq)
+        seq = event.get("expectedViewSeq", prior["viewSeq"] if prior else self.view_seq)
         envelope = [target, event["output"]]
         if version_11:
             envelope.append(seq)
@@ -517,7 +517,7 @@ class Instance:
             envelope.append(event["basis"])
         payload = digest_value(envelope)
         if prior:
-            return prior[2] if payload == prior[1] else "KEY_CONFLICT"
+            return prior["outcome"] if payload == prior["digest"] else "KEY_CONFLICT"
         if self.phase != "OPEN" or target != (self.name, self.round):
             return "STALE_WORK"
         node = self.doc["activities"][self.name]
@@ -526,9 +526,20 @@ class Instance:
         if version_11 and (not integer(seq) or seq != self.view_seq):
             return "STALE_VIEW"
 
-        def finish(outcome):
-            self.submissions[key] = (target, payload, outcome, seq)
+        def finish(outcome, result_id=None):
             self.view_seq += 1
+            row = {"target": target, "digest": payload, "outcome": outcome, "viewSeq": seq}
+            if version_11:
+                details = {"kind": outcome}
+                if outcome == "accepted":
+                    details.update(resultId=result_id, transitionId=f"T{self.view_seq}", appliedSeq=self.view_seq)
+                elif outcome == "rejected":
+                    details.update(reason="The candidate does not satisfy the activity or handoff contract.", paths=[])
+                else:
+                    details.update(reason="The required handoff cannot be installed.")
+                row["receipt"] = {"requestId": event["key"], "attemptId": f"A{len(self.submissions) + 1}",
+                                  "outcome": details}
+            self.submissions[key] = row
             return outcome
 
         output = event["output"]
@@ -556,22 +567,23 @@ class Instance:
         context = {"start": self.start_input, "in": inputs, "out": output, "result": result_id}
         route = next(route for route in node["routes"] if "default" in route or matches(route["when"], context))
         edge = route.get("exit", route.get("default"))
-        issue = None
+        issue = settlement_failure = None
         if "settle" in route:
-            failure, issue = self.context.settlement(route["settle"], self.name, self.inputs, context,
-                                                     (actor, self.name, self.round), refs)
-            if failure:
-                return finish(failure) if failure == "rejected" else failure
+            settlement_failure, issue = self.context.settlement(route["settle"], self.name, self.inputs, context,
+                                                                 (actor, self.name, self.round), refs)
+            # A permanent delivery failure takes priority over a correctable settlement rejection.
+            if settlement_failure not in (None, "rejected"):
+                return settlement_failure
         result = {"activity": self.name, "round": self.round, "input": inputs,
                   "output": output, "basis": tuple(basis)}
         failure, delivery = self.prepare_delivery(edge, context, {("resultId", result_id): result})
-        if failure:
-            return finish(failure)
+        if failure or settlement_failure:
+            return finish(failure or settlement_failure)
         self.results[result_id] = result
         self.transition(edge, context, delivery)
         if issue:
             self.context.close(issue, result_id)
-        return finish("accepted")
+        return finish("accepted", result_id)
 
     def signal(self, event):
         only(event, {"op", "source", "key", "subject", "version", "fact", "wait", "round"})
@@ -591,7 +603,8 @@ class Instance:
         if not equal(event["subject"], row["subject"]):
             return "NOT_VISIBLE"
         version, fact = event["version"], event["fact"]
-        if type(version) is not int or version < 0 or not self.valid(wait["fact"], fact):
+        valid_version = integer(version) if self.doc["protocolVersion"] == "1.1" else type(version) is int
+        if not valid_version or version < 0 or not self.valid(wait["fact"], fact):
             return "INVALID_FACT"
         if row["consumed"]:
             outcome = "already_resumed"
@@ -640,29 +653,53 @@ def expand_fixture_refs(value, aliases):
 def matches_rows(expected, rows):
     if not isinstance(expected, list) or len(expected) != len(rows):
         return False
-    if not expected:
-        return True
-    pattern = expected[0]
-    if not isinstance(pattern, dict):
+    if not all(isinstance(pattern, dict) for pattern in expected):
         return False
-    for index, row in enumerate(rows):
-        def matches_field(key, value):
-            if value is None and key in ("basis", "source", "settledBy"):
-                return key not in row
-            return key in row and equal(value, row[key])
 
-        if all(matches_field(k, v) for k, v in pattern.items()):
-            if matches_rows(expected[1:], rows[:index] + rows[index+1:]):
-                return True
-    return False
+    def matches_field(row, key, value):
+        if value is None and key in ("basis", "source", "settledBy"):
+            return key not in row
+        return key in row and equal(value, row[key])
+
+    candidates = [
+        [index for index, row in enumerate(rows)
+         if all(matches_field(row, key, value) for key, value in pattern.items())]
+        for pattern in expected
+    ]
+    row_owners, pattern_matches = {}, {}
+    for pattern in range(len(expected)):
+        # Find an unused row, moving earlier matches along the path if necessary.
+        pending = [pattern]
+        reached_by = {}
+        free_row = None
+        while pending and free_row is None:
+            current = pending.pop()
+            for row in candidates[current]:
+                if row in reached_by:
+                    continue
+                reached_by[row] = current
+                if row not in row_owners:
+                    free_row = row
+                    break
+                pending.append(row_owners[row])
+        if free_row is None:
+            return False
+        while free_row is not None:
+            current = reached_by[free_row]
+            row_owners[free_row] = current
+            previous_row = pattern_matches.get(current)
+            pattern_matches[current] = free_row
+            free_row = previous_row
+    return True
 
 
 def check_work_view(expected, actual):
-    only(expected, {"input", "inputSchema", "actions", "items", "pinned", "contextReceipt", "materials", "rework"})
+    only(expected, {"input", "inputSchema", "actions", "actionInputs", "items", "pinned", "contextReceipt",
+                    "receipt", "materials", "rework"})
     for key, value in expected.items():
         if key in ("input", "inputSchema"):
             matched = equal(value, actual.get(key, {}))
-        elif key in ("contextReceipt", "materials", "rework"):
+        elif key in ("actionInputs", "contextReceipt", "receipt", "materials", "rework"):
             matched = equal(value, actual.get(key))
         elif key == "actions":
             matched = isinstance(value, list) and sorted(value) == sorted(actual.get(key, []))
@@ -724,7 +761,7 @@ def first_work(doc, case):
     if run.context:
         _, visible = run.read_work(run.bindings[role])
         result["input"] = visible["input"]
-        result["context"] = {key: visible[key] for key in ("items", "pinned", "actions") if key in visible}
+        result["context"] = {key: visible[key] for key in ("items", "pinned", "actions", "actionInputs") if key in visible}
     return result
 
 

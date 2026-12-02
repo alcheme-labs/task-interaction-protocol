@@ -118,6 +118,50 @@ class SharedContextAuthorTests(unittest.TestCase):
         activity["routes"].pop(0)
         self.assert_problem(doc, path="/activities/resolve/routes/0/settle/versionFrom")
 
+    def test_publication_requires_a_possible_issue_source_for_settlement(self):
+        grant = {"read": ["finding"]}
+        doc = {
+            "protocolVersion": "1.1", "taskId": "review-finding", "goal": "Resolve a finding.",
+            "roles": ["reviewer"],
+            "start": {"input": {"finding": "text"}, "activity": "review"},
+            "activities": {"review": {
+                "assignee": "reviewer", "goal": "Resolve the finding.", "execution": {"kind": "rule"},
+                "input": {}, "output": {"finding": "ref"}, "routes": [{
+                    "default": {"end": "result"},
+                    "settle": {"entry": "finding", "from": "out.finding", "at": "accept"},
+                }],
+            }},
+            "sharedContext": {
+                "scopes": {}, "activities": {"review": grant},
+                "entries": {"finding": {
+                    "scope": "$root", "kind": "issue", "valueType": "text",
+                    "initial": {"key": "report", "from": "start.finding"},
+                }},
+            },
+        }
+        with TemporaryDirectory() as temp:
+            db = Path(temp) / "definitions.db"
+            raw_without_source = json.dumps(doc)
+            with self.assertRaises(author.Problem) as caught:
+                author.publish(db, raw_without_source, doc, "publication", None)
+            problem = caught.exception.result
+            self.assertEqual(problem["code"], "INVALID_DEFINITION", problem)
+            self.assertEqual(problem["path"], "/activities/review/routes/0/settle/from", problem)
+            self.assertFalse(db.exists())
+
+            grant["register"] = ["finding"]
+            raw_with_source = json.dumps(doc)
+            receipt = author.publish(db, raw_with_source, doc, "publication", None)
+            self.assertEqual(receipt["definition"], "review-finding@1")
+            self.assertEqual(author.read(db, receipt["definition"])["document"], doc)
+
+            unbound = json.loads(raw_without_source)
+            with self.assertRaises(author.Problem) as caught:
+                author.publish(db, raw_without_source, unbound, "revision", receipt["definition"])
+            self.assertEqual(caught.exception.result["code"], "INVALID_DEFINITION")
+            self.assertEqual(author.publish(db, raw_with_source, doc, "publication", None), receipt)
+            self.assertEqual(author.read(db, receipt["definition"])["document"], doc)
+
     def test_wait_settlement_and_budget_fail_closed_in_the_offline_profile(self):
         doc = example()
         route = doc["activities"]["resolve"]["routes"][0]

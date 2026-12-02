@@ -9,13 +9,19 @@
             "items": [
               {"entry": "brief", "key": "commission", "kind": "evidence", "value": "Check the day-69 reading in Figure 1.", "source": {"instanceId": "I1", "startInput": "brief"}}
             ],
-            "actions": ["privateNote", "observations", "calibration", "dispute"]
+            "actions": ["privateNote", "observations", "calibration", "dispute"],
+            "actionInputs": {
+              "privateNote": {"kind": "evidence", "valueType": "text"},
+              "observations": {"kind": "evidence", "valueType": "text"},
+              "calibration": {"kind": "value", "valueType": "text"},
+              "dispute": {"kind": "issue", "valueType": "text"}
+            }
           }},
         {"op": "getWork", "actor": "outside", "key": "outside"},
         {"op": "getWork", "actor": "P2", "key": "before-dispatch", "expectWork": {
             "input": {},
             "items": [],
-            "actions": [],
+            "actions": [], "actionInputs": null,
             "pinned": []
           }},
         {"op": "registerContext", "actor": "P2", "key": "try-early", "entry": "dispute", "businessKey": "day-69", "value": "Check the height of the day-69 bar."},

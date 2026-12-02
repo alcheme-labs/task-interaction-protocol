@@ -93,6 +93,7 @@
       ]
     },
     "entryKind": {"enum": ["evidence", "value", "issue"]},
+    "entryValueType": {"enum": ["text", "bool", "ref"]},
     "names": {
       "type": "array",
       "uniqueItems": true,
@@ -136,7 +137,7 @@
       "properties": {
         "scope": {"$ref": "#/$defs/scopeName"},
         "kind": {"$ref": "#/$defs/entryKind"},
-        "valueType": {"enum": ["text", "bool", "ref"]},
+        "valueType": {"$ref": "#/$defs/entryValueType"},
         "initial": {"$ref": "#/$defs/initialRegistration"}
       },
       "additionalProperties": false,
