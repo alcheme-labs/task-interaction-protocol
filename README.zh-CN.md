@@ -13,7 +13,7 @@
 | **1.1 草案** | [把待核事项交给下一份待办](examples/1.1/shared-context.task.json) · [回放向量](examples/1.1/conformance.json) | [定义](versions/1.1/definition.schema.json) · [消息](versions/1.1/messages.schema.json) |
 | **1.0** | [撰写结论、等待确认或退回复核](review.task.json) · [回放向量](conformance.json) | [定义](definition.schema.json) · [消息](messages.schema.json) |
 
-[在本地运行两个版本](#local-walkthrough) · [接入自己的系统](#integration) · [核心流程与验收用例](docs/任务系统协议与运行边界_详细设计.md)
+[在本地运行两个版本](#local-walkthrough) · [搭建或接入任务系统](#integration) · [核心流程与验收用例](docs/任务系统协议与运行边界_详细设计.md)
 
 <details>
 <summary>查看协议总图</summary>
@@ -26,9 +26,11 @@
 
 <a id="integration"></a>
 
-## 接入自己的系统
+## 搭建或接入任务系统
 
-把接入 Skill 和本仓库交给开发 Agent。它会沿用你系统中的任务或分配，接通定义登记、领取待办、提交与结果读回。例如可以说：“用 `$task-protocol-integration` 把协议接入现有复核队列。验证服务重启后，复核者能读到最终采用的版本。” [英文 Skill](skills/task-protocol-integration/SKILL.md) · [中文译文](skills/task-protocol-integration/SKILL.zh-CN.md)
+把接入 Skill 和本仓库交给开发 Agent，在你的项目中搭建任务系统或接通已有系统。Skill 用于开发阶段。系统运行后，由你的项目向 Agent 提供获权工具和使用说明，让它们定义并启动任务、找到各自的待办、提交成果和读回结果。 [英文 Skill](skills/task-protocol-integration/SKILL.md) · [中文译文](skills/task-protocol-integration/SKILL.zh-CN.md)
+
+例如，请开发 Agent 用 `$task-protocol-integration` 在项目里搭建任务服务。验收时，Agent A 能通过运行中的项目发布并启动一份新任务，B 能打开自己的撰写待办，C 能退回让 B 修订并在复核后采纳。重启服务后，请求人能读回精确采纳的成果和结束决定。 [Agent 创建任务的验收流程](docs/任务系统协议与运行边界_详细设计.md#agent-created-task)
 
 使用 Codex 时，在**要接入协议的应用根目录**运行下列命令。克隆命令取得仓库已发布的默认分支。使用 1.1 草案时，把 `protocol_dir` 设为含有 `versions/1.1` 的草案工作目录的绝对路径，从 `mkdir` 那行开始执行。符号链接让 Skill 找到相同版本的规范、样例和回放工具。也可以直接让 Agent 读取 `SKILL.md`。
 
@@ -137,7 +139,7 @@ flowchart LR
 
 **修复一处，再重验原任务。** 例如 Agent 在示例的普通顺接边误写 `"evidence":"factId"`。预检可指向 `/activities/draft/routes/1/default/with/evidence`，说明“直接复核路径上尚无外部事实”。修复方法是从这条边去掉可选证据，保留等待恢复边上的映射。如果业务要求每次必有证据，则应改相应路径经过等待。字段路径使用 JSON Pointer。缺发布权时，沿宿主获权的草稿入口保存，并明确告知仍待登记。预检时成立的条件，在登记和启动时分别重验。
 
-**登记与重试。** 登记在同一个逻辑任务上比较 `baseDefinition`，版本写入与回执原子提交。新请求基线过期返回 `STALE_BASE`，先读取当前修订并核对差异。原请求同键同内容回原回执，换内容返回 `KEY_CONFLICT`。比较内容时对象键顺序无意义，数组顺序有意义，摘要覆盖目标及完整参数。重放时先核查当前回执可见范围。内联发布保留服务端现存草稿及其编辑依据，旧实例一直绑定自己的定义修订。连接断开时使用原键和原参数查回或重投。
+**登记与重试。** 登记在同一个逻辑任务上比较 `baseDefinition`，版本写入与回执原子提交。新请求基线过期返回 `STALE_BASE`。从宿主对该任务开放的查询入口获取当前可见的修订引用，查询以同一发布方的记录为准。用 `readDefinition` 读回该精确修订并核对差异。当前权限无法取得该修订时，报告这个阻塞。原请求同键同内容回原回执，换内容返回 `KEY_CONFLICT`。比较内容时对象键顺序无意义，数组顺序有意义，摘要覆盖目标及完整参数。重放时先核查当前回执可见范围。内联发布保留服务端现存草稿及其编辑依据，旧实例一直绑定自己的定义修订。连接断开时使用原键和原参数查回或重投。
 
 启动独立按分配、定义、角色和输入判重，同一分配和修订换绑定返回 `START_CONFLICT`。若登记成功但启动失败，保留已发布修订和失败原因。确认启动没有生效、且确需更改参数时才产生新的启动请求。新提交核对权限、`workId/round`、在途尝试与 `expectedViewSeq`。信号核对来源、等待、对象以及来源版本或请求标识。同一位置上的两个并发命令最多交接一次。外部通知的送达记录只表明通知状态。
 
@@ -198,7 +200,7 @@ PY
 )
 ```
 
-`describe` 默认给出本地 1.0 能力，`--protocol-version 1.1` 列出本地可演练的实例内登记和接纳时办结。跨实例绑定、外部办结和 `dispatchBudget` 需要宿主支持。`validate` 和 `publish` 按定义声明的版本选择格式。`--first-work` 展示首位执行者看到的待办。1.0 向量覆盖复核、退回和外部等待。1.1 向量覆盖登记、交接、事项版本冲突后的恢复和授权读回。中英文示例的操作和结果相同。
+`describe` 默认给出本地 1.0 能力，`--protocol-version 1.1` 列出本地可演练的实例内登记和接纳时办结。跨实例绑定、外部办结和 `dispatchBudget` 需要宿主支持。`validate` 和 `publish` 按定义声明的版本选择格式。`--first-work` 输出夹具中首份待办的摘要。完整协议响应通过接入项目的认证 `getWork` 入口查看。1.0 向量覆盖复核、退回和外部等待。1.1 向量覆盖登记、交接、事项版本冲突后的恢复和授权读回。中英文示例的操作和结果相同。
 
 命令行把发布的定义保存在 SQLite。两个解释端使用夹具提供的身份和事件，在内存中按顺序回放。真实接入需走宿主的认证入口、持久存储和原件服务，核验撤权、并发修改、重启、外部写成但回执丢失及最终交付读回。两条完整用例分别推演从论文合成新表、两个任务回写同一原件。十一项 DS-Bot 故障逐项列出宿主与业务各自需要核对的结果。[1.0 宿主验收 T01–T41](docs/任务系统协议与运行边界_详细设计.md#tests) · [1.1 草案宿主验收 T42–T61](docs/任务系统协议与运行边界_详细设计.md#shared-context-tests)
 

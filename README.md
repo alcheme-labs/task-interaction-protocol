@@ -11,7 +11,7 @@ The 1.1 draft lets a work item pass the exact evidence, shared value or open que
 | **1.1 draft** | [Hand off an open question](examples/1.1/en/shared-context.task.json) · [Replay vectors](examples/1.1/en/conformance.json) | [Definition](versions/1.1/definition.schema.json) · [Messages](versions/1.1/messages.schema.json) |
 | **1.0** | [Submit a conclusion, wait for confirmation or return it for review](examples/en/review.task.json) · [Replay vectors](examples/en/conformance.json) | [Definition](definition.schema.json) · [Messages](messages.schema.json) |
 
-[Run both versions locally](#local-walkthrough) · [Integrate the protocol](#integration) · [Core design and acceptance cases](docs/protocol-and-runtime-boundaries.md)
+[Run both versions locally](#local-walkthrough) · [Build or integrate a task system](#integration) · [Core design and acceptance cases](docs/protocol-and-runtime-boundaries.md)
 
 <details>
 <summary>View the protocol diagram</summary>
@@ -26,9 +26,11 @@ Presentation belongs to the application. `readDefinition` returns registered req
 
 <a id="integration"></a>
 
-## Integrate with your system
+## Build or integrate a task system
 
-Give your coding agent the integration Skill and access to this checkout. It guides the agent from an existing task or assignment through registration, authorized work, submission and readback in your application. For example, ask “Use `$task-protocol-integration` to connect our existing review queue. Show me how the reviewer retrieves the accepted revision after a restart.” [English Skill](skills/task-protocol-integration/SKILL.md) · [中文译文](skills/task-protocol-integration/SKILL.zh-CN.md)
+Give your coding agent the integration Skill and this checkout to build a task system in your project or connect an existing one. The Skill is used during development. At runtime, your project supplies its own authorized tools and guidance so agents can define and start tasks, find their assigned work, submit results and read back the outcome. [English Skill](skills/task-protocol-integration/SKILL.md) · [中文译文](skills/task-protocol-integration/SKILL.zh-CN.md)
+
+For example, ask the coding agent to use `$task-protocol-integration` to build a task service in your project. Verify that Agent A can publish and start a new task through the running project, B can open their assigned drafting work, C can return it for revision and then approve it, and the requester can retrieve the exact adopted result and closing decision after a restart. [Agent-created task acceptance](docs/protocol-and-runtime-boundaries.md#agent-created-task)
 
 For Codex, run these commands from the root of the **application you are integrating**. The clone retrieves the published default branch. For the 1.1 draft, set `protocol_dir` to the absolute path of the checkout that contains `versions/1.1` and start at `mkdir`. The link gives the Skill access to its matching schemas, examples and replay tools. You can also give an agent the path to `SKILL.md` directly.
 
@@ -137,7 +139,7 @@ For 1.1, `sharedContext` covers work within one task instance. Binding work acro
 
 **Correcting a draft.** Suppose the direct route to review contains `"evidence":"factId"`. Preflight can point to `/activities/draft/routes/1/default/with/evidence` and explain that this route has no external fact. Remove the optional field from that edge and keep it on the wait's resume edge. If the business requires evidence every time, route through the wait. Diagnostic paths use JSON Pointer. If the caller only has draft permission, save through the host's authorized draft entry point and report registration as pending. Recheck applicable preflight conditions at registration and launch.
 
-**Registration and retries.** Compare `baseDefinition` for the same logical task. Commit the revision and receipt together. A new request with an outdated baseline yields `STALE_BASE`. Read the current revision and reconcile the differences. Reusing the original key and content returns the original receipt. Changing the content under that key yields `KEY_CONFLICT`. In comparisons, object key order is immaterial and array order is significant. The digest covers the target and all parameters. Recheck current receipt visibility on replay. Inline publication preserves existing drafts and their editing baselines. Existing instances retain their pinned revisions. After a disconnect, look up or resubmit the original key and parameters.
+**Registration and retries.** Compare `baseDefinition` for the same logical task. Commit the revision and receipt together. A new request with an outdated baseline yields `STALE_BASE`. Use the host's authorized lookup for that task, backed by the same publisher, to obtain the current visible revision. Read that exact revision with `readDefinition` and reconcile the differences. If the current revision is unavailable under your permissions, report the blocker. Reusing the original key and content returns the original receipt. Changing the content under that key yields `KEY_CONFLICT`. In comparisons, object key order is immaterial and array order is significant. The digest covers the target and all parameters. Recheck current receipt visibility on replay. Inline publication preserves existing drafts and their editing baselines. Existing instances retain their pinned revisions. After a disconnect, look up or resubmit the original key and parameters.
 
 Launch also deduplicates by assignment, definition, roles and inputs. Different bindings for the same assignment and revision under a fresh key yield `START_CONFLICT`. A failed launch leaves the published revision intact and records the reason. Issue a changed launch request only after confirming the earlier launch had no effect and the parameters must change. A new submission checks authorization, `workId/round`, in-flight attempts and `expectedViewSeq`. A signal checks source, wait, subject, and source version or request ID as applicable. Two concurrent commands at a position produce at most one handoff. An external notification receipt records its delivery status.
 
@@ -198,7 +200,7 @@ PY
 )
 ```
 
-`describe` reports the local 1.0 profile by default. `--protocol-version 1.1` reports local support for in-instance entries and settlement on acceptance. Cross-instance binding, external settlement and `dispatchBudget` require host support. `validate` and `publish` use the definition's declared version. `--first-work` shows the first assignee's view. The 1.0 traces exercise review, return and external waits. The 1.1 vectors exercise registration, handoff, recovery from a stale issue version, and authorized readback. English and Chinese examples follow the same operations and outcomes.
+`describe` reports the local 1.0 profile by default. `--protocol-version 1.1` reports local support for in-instance entries and settlement on acceptance. Cross-instance binding, external settlement and `dispatchBudget` require host support. `validate` and `publish` use the definition's declared version. `--first-work` prints a fixture summary of the first assignment. Use the consuming project's authenticated `getWork` to inspect the full protocol response. The 1.0 traces exercise review, return and external waits. The 1.1 vectors exercise registration, handoff, recovery from a stale issue version, and authorized readback. English and Chinese examples follow the same operations and outcomes.
 
 The CLI persists published definitions in SQLite. The Python and Node interpreters run sequentially in memory with fixture identities and events. Use the host's authenticated entry points, durable store and content owner to test visibility after revocation, concurrent updates, restart, an external write with a lost acknowledgement and delivery readback. The two complete host scenarios cover synthesizing a paper table and two tasks updating one original. The eleven DS-Bot cases specify what the host and the application must each verify. [1.0 host cases T01–T41](docs/protocol-and-runtime-boundaries.md#tests) · [1.1 draft host cases T42–T61](docs/protocol-and-runtime-boundaries.md#shared-context-tests)
 
