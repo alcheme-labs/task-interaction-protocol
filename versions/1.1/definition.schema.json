@@ -13,7 +13,12 @@
     "distinctRoles": {"$ref": "../../definition.schema.json#/properties/distinctRoles"},
     "sources": {"$ref": "../../definition.schema.json#/properties/sources"},
     "start": {"$ref": "../../definition.schema.json#/$defs/start"},
-    "activities": {"$ref": "../../definition.schema.json#/properties/activities"},
+    "activities": {
+      "type": "object",
+      "minProperties": 1,
+      "propertyNames": {"$ref": "#/$defs/identifier"},
+      "additionalProperties": {"$ref": "#/$defs/activity"}
+    },
     "waits": {"$ref": "../../definition.schema.json#/properties/waits"},
     "after": {"$ref": "../../definition.schema.json#/$defs/after"},
     "sharedContext": {"$ref": "#/$defs/sharedContext"},
@@ -38,6 +43,54 @@
     "settlementPort": {
       "$ref": "../../definition.schema.json#/$defs/checkPath",
       "not": {"pattern": "\\..*\\."}
+    },
+    "activity": {
+      "type": "object",
+      "required": ["assignee", "goal", "execution", "input", "output", "routes"],
+      "properties": {
+        "assignee": {"$ref": "../../definition.schema.json#/$defs/activity/properties/assignee"},
+        "goal": {"$ref": "../../definition.schema.json#/$defs/activity/properties/goal"},
+        "execution": {"$ref": "../../definition.schema.json#/$defs/execution"},
+        "input": {"$ref": "../../definition.schema.json#/$defs/inputPorts"},
+        "output": {"$ref": "../../definition.schema.json#/$defs/outputShape"},
+        "checks": {"$ref": "../../definition.schema.json#/$defs/checks"},
+        "routes": {"$ref": "#/$defs/routes"},
+        "resourceUses": {"$ref": "../../definition.schema.json#/$defs/activityResourceUses"}
+      },
+      "additionalProperties": false,
+      "if": {"$ref": "../../definition.schema.json#/$defs/activity/if"},
+      "then": {"$ref": "../../definition.schema.json#/$defs/activity/then"}
+    },
+    "routes": {
+      "type": "array",
+      "minItems": 1,
+      "items": {"$ref": "#/$defs/route"},
+      "contains": {"type": "object", "required": ["default"]},
+      "minContains": 1,
+      "maxContains": 1
+    },
+    "route": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["when", "exit"],
+          "properties": {
+            "when": {"$ref": "../../definition.schema.json#/$defs/routeCondition"},
+            "exit": {"$ref": "../../definition.schema.json#/$defs/exit"},
+            "settle": {"$ref": "#/$defs/settlementRule"}
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["default"],
+          "properties": {
+            "default": {"$ref": "../../definition.schema.json#/$defs/exit"},
+            "settle": {"$ref": "#/$defs/settlementRule"}
+          },
+          "additionalProperties": false
+        }
+      ]
     },
     "entryKind": {"enum": ["evidence", "value", "issue"]},
     "names": {
@@ -101,30 +154,26 @@
       "additionalProperties": false
     },
     "activityGrant": {
-      "$comment": "The publisher resolves activity, scope and entry names and checks that entries named by register or settle are also explicitly named by read. Grants declare eligibility. The runtime binds actual work and verifies current authorization.",
+      "$comment": "The publisher resolves activity, scope and entry names and checks that registrations and route settlements name explicitly readable entries. The runtime binds actual work and verifies current authorization.",
       "type": "object",
       "properties": {
         "open": {"$ref": "#/$defs/names"},
         "read": {"$ref": "#/$defs/names"},
-        "register": {"$ref": "#/$defs/names"},
-        "settle": {
-          "type": "array",
-          "uniqueItems": true,
-          "items": {"$ref": "#/$defs/settlementRule"}
-        }
+        "register": {"$ref": "#/$defs/names"}
       },
       "additionalProperties": false
     },
     "settlementRule": {
-      "$comment": "The selected route and its possible variants must supply this required ref to an issue entry. Accept applies to a local non-wait exit. Resume applies to a request-mode wait and requires a matching successful fact.",
+      "$comment": "The route's possible variants must supply the required issue ref. When versionFrom is declared, the submitted ref must name the same issue as the fixed input. Accept applies to a non-wait exit. Resume applies to a request wait and requires external settlement capability and a matching successful fact.",
       "type": "object",
-      "required": ["route", "entry", "from", "at"],
+      "required": ["entry", "from", "at"],
       "properties": {
-        "route": {"type": "integer", "minimum": 0},
         "entry": {"$ref": "#/$defs/identifier"},
         "from": {"$ref": "#/$defs/settlementPort"},
+        "versionFrom": {"$ref": "#/$defs/settlementPort", "pattern": "^out\\."},
         "at": {"enum": ["accept", "resume"]}
       },
+      "dependentSchemas": {"versionFrom": {"properties": {"from": {"pattern": "^in\\."}}}},
       "additionalProperties": false
     },
     "dispatchBudget": {

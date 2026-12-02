@@ -88,6 +88,7 @@ function inspectDefinition(d) {
     }
     requireThat(Array.isArray(a.routes) && a.routes.length, 'missing routes for ' + name);
     a.routes.forEach((route, i) => {
+      requireThat(!own(route, 'settle') || contextRefs, 'settlement requires sharedContext in protocol 1.1');
       if (i === a.routes.length - 1) {
         requireThat(own(route, 'default') && !own(route, 'when'), 'missing final default for ' + name);
         inspectExit(route.default);
@@ -161,6 +162,22 @@ function validOutput(schema, values, instance) {
   return typeof kind === 'string' && validFields(schema.variants[kind], fields, instance);
 }
 
+function emptyMaterials() {
+  return {refs: [], results: new Map(), facts: new Map()};
+}
+
+function addMaterials(target, source) {
+  for (const ref of source.refs) target.refs.push(ref);
+  for (const kind of ['results', 'facts']) {
+    for (const [id, value] of source[kind]) target[kind].set(id, value);
+  }
+}
+
+function materialView({results, facts}) {
+  if (!results.size && !facts.size) return {};
+  return {materials: {results: Object.fromEntries(results), facts: Object.fromEntries(facts), resources: []}};
+}
+
 class Instance {
   constructor(definition, start) {
     this.definition = definition;
@@ -199,40 +216,89 @@ class Instance {
 
   bindingFor(activity, input) {
     const spec = this.definition.activities[activity];
-    return this.context.bind(activity, input, this.start.bindings[spec.assignee], spec.input);
+    return this.context.bind(activity, input, this.start.bindings[spec.assignee]);
   }
 
-  canUse(binding, type, value, pending, seen = new Set()) {
-    if (type === 'ref') return this.context.canUse(binding, value);
-    if (type !== 'resultId' && type !== 'factId') return true;
-    const id = type + '/' + value;
-    if (seen.has(id)) return true;
-    seen.add(id);
-    let row;
-    if (pending?.type === type && pending.id === value) row = pending;
-    else if (type === 'resultId') {
-      const result = this.results.get(value);
-      if (result) row = {fields: this.definition.activities[result.activity].output, values: result.output};
-    } else row = this.facts.get(value);
-    if (!row) return false;
-    const fields = row.fields.variants?.[row.values.kind] ?? row.fields;
-    return Object.entries(row.values).every(([field, v]) =>
-      this.canUse(binding, fields[field] ?? fields[field + '?'], v, pending, seen));
+  material(binding, type, value, pending) {
+    const found = emptyMaterials();
+    const stack = [[type, value]];
+    while (stack.length) {
+      const [kind, current] = stack.pop();
+      if (kind === 'ref') {
+        if (!this.context.canUse(binding, current)) return null;
+        found.refs.push(current);
+        continue;
+      }
+      if (kind !== 'resultId' && kind !== 'factId') continue;
+      const rows = kind === 'resultId' ? found.results : found.facts;
+      if (rows.has(current)) continue;
+      let row;
+      if (pending?.type === kind && pending.id === current) {
+        row = pending;
+      } else if (kind === 'resultId') {
+        const result = this.results.get(current);
+        if (result) row = {fields: this.definition.activities[result.activity].output, values: result.output};
+      } else {
+        row = this.facts.get(current);
+      }
+      if (!row) return null;
+      rows.set(current, row.values);
+      const fields = row.fields.variants?.[row.values.kind] ?? row.fields;
+      for (const [field, child] of Object.entries(row.values)) {
+        stack.push([fields[field] ?? fields[field + '?'], child]);
+      }
+    }
+    return found;
+  }
+
+  terminalMaterials(binding, resultIds) {
+    const material = emptyMaterials();
+    for (const id of new Set(resultIds)) {
+      const result = this.results.get(id);
+      if (!result) continue;
+      const declaration = this.definition.activities[result.activity].output;
+      const fields = declaration.variants?.[result.output.kind] ?? declaration;
+      const visible = Object.entries(result.output).filter(([field, value]) => {
+        const selected = this.material(binding, fields[field] ?? fields[field + '?'], value);
+        if (!selected) return false;
+        addMaterials(material, selected);
+        return true;
+      });
+      material.results.set(id, Object.fromEntries(visible));
+    }
+    return material;
   }
 
   prepareHandoff(exit, context, pending) {
     const target = exit.next ?? exit.return;
     if (!this.context || !target) return {};
-    const base = exit.return ? this.results.get(valueOf(exit.base, context)) : null;
+    const baseId = exit.return ? valueOf(exit.base, context) : null;
+    const base = exit.return ? this.results.get(baseId) : null;
+    if (exit.return && (!base || base.activity !== target || !text(valueOf(exit.reason, context)))) {
+      const source = !base || base.activity !== target ? exit.base : exit.reason;
+      const candidate = pending?.type === 'resultId' && (source === 'result' || source.startsWith('out.'));
+      return {failure: candidate ? 'rejected' : 'invalidated'};
+    }
     const input = exit.return ? {...base.input} : mappedInputs(exit.with, context);
     const binding = this.bindingFor(target, input);
-    if (exit.return && !this.canUse(binding, 'resultId', valueOf(exit.base, context), pending)) {
+    if (exit.return && !this.material(binding, 'resultId', baseId, pending)) {
       return {failure: 'invalidated'};
     }
-    let failure;
-    for (const [declared, type] of Object.entries(this.definition.activities[target].input)) {
+    const activity = this.definition.activities[target];
+    const issueInputs = new Map();
+    for (const {settle} of activity.routes) {
+      if (settle?.from.startsWith('in.')) {
+        const field = settle.from.slice(3);
+        if (!issueInputs.has(field)) issueInputs.set(field, new Set());
+        issueInputs.get(field).add(settle.entry);
+      }
+    }
+    let rejected = false;
+    for (const [declared, type] of Object.entries(activity.input)) {
       const optional = declared.endsWith('?'), field = optional ? declared.slice(0, -1) : declared;
-      if (own(input, field) && this.canUse(binding, type, input[field], pending)) continue;
+      const issueEntries = issueInputs.get(field);
+      if (own(input, field) && this.material(binding, type, input[field], pending) &&
+          (!issueEntries || this.context.matchesIssue(input[field], issueEntries))) continue;
       if (optional) {
         delete input[field];
         continue;
@@ -240,10 +306,10 @@ class Instance {
       const source = exit.with?.[field];
       const candidate = pending?.type === 'resultId' && typeof source === 'string' &&
         (source.startsWith('out.') || source === 'result');
-      if (candidate) return {failure: 'rejected'};
-      failure = 'invalidated';
+      if (!candidate) return {failure: 'invalidated'};
+      rejected = true;
     }
-    return {input, failure};
+    return rejected ? {failure: 'rejected'} : {input};
   }
 
   install(exit, context, prepared = {}) {
@@ -261,13 +327,15 @@ class Instance {
       requireThat(subject !== undefined, 'missing wait subject');
       const wait = {kind: 'wait', name, round: this.waits.filter(w => w.name === name).length + 1,
         source: this.start.sources[spec.source], subject, context, spec, receipts: new Map(), closed: false};
+      if (this.context) wait.binding = this.position.binding;
       this.waits.push(wait);
       this.position = wait;
     } else {
       const finalId = valueOf(exit.end, context);
       const final = this.results.get(finalId);
       requireThat(final, 'end must select an accepted result in this instance');
-      this.position = {kind: 'done', finalId, decisionId: context.result};
+      const binding = this.position.binding;
+      this.position = {kind: 'done', finalId, decisionId: context.result, binding};
       this.final = final.output;
     }
   }
@@ -305,11 +373,17 @@ class Instance {
     return receipt;
   }
 
-  visibleInput(work) {
-    if (!this.context) return work.input;
+  readInput(work) {
+    if (!this.context) return {input: work.input};
     const fields = this.definition.activities[work.activity].input;
-    return Object.fromEntries(Object.entries(work.input).filter(([field, value]) =>
-      this.canUse(work.binding, fields[field] ?? fields[field + '?'], value)));
+    const material = emptyMaterials();
+    const visible = Object.entries(work.input).filter(([field, value]) => {
+      const selected = this.material(work.binding, fields[field] ?? fields[field + '?'], value);
+      if (!selected) return false;
+      addMaterials(material, selected);
+      return true;
+    });
+    return {input: Object.fromEntries(visible), material};
   }
 
   getWork(actor, requestId) {
@@ -318,12 +392,18 @@ class Instance {
     const receipt = this.registerReceipts.get(JSON.stringify([actor, requestId]));
     const lookup = receipt && this.context.canRead(receipt.binding, receipt.receipt.ref)
       ? {contextReceipt: receipt.receipt} : {};
+    if (p.kind === 'done' && this.context && p.binding?.actor === actor) {
+      const material = this.terminalMaterials(p.binding, [p.finalId, p.decisionId]);
+      return {outcome: 'progress', ...lookup, ...materialView(material),
+        ...(material.refs.length && this.context.projection(p.binding, material, true))};
+    }
     if (p.kind !== 'open' || actor !== this.start.bindings[this.definition.activities[p.activity].assignee]) {
       return {outcome: 'progress', ...lookup};
     }
-    const input = this.visibleInput(p);
+    const {input, material} = this.readInput(p);
     const inputSchema = this.definition.activities[p.activity].input;
-    return {outcome: 'work', input, inputSchema, ...lookup, ...(this.context && this.context.projection(p.binding, input))};
+    return {outcome: 'work', input, inputSchema, ...lookup,
+      ...(this.context && {...materialView(material), ...this.context.projection(p.binding, material)})};
   }
 
   submit(event) {
@@ -374,36 +454,26 @@ class Instance {
     if (this.context && own(event, 'basis') && (!Array.isArray(event.basis) || !event.basis.every(isEntryRef))) {
       return finish('rejected');
     }
-    const input = this.visibleInput(p);
+    const {input, material} = this.readInput(p);
     if (this.context && Object.keys(spec.input).some(field => !field.endsWith('?') && !own(input, field))) {
       return finish('NOT_VISIBLE');
     }
     if (validOutput(spec.output, output, this)) {
       const fields = spec.output.variants?.[output.kind] ?? spec.output;
       if (this.context && (!Object.entries(output).every(([key, value]) =>
-        this.canUse(p.binding, fields[key] ?? fields[key + '?'], value)) ||
+        this.material(p.binding, fields[key] ?? fields[key + '?'], value)) ||
         !(event.basis ?? []).every(ref => this.context.canUse(p.binding, ref)))) return finish('NOT_VISIBLE');
       const result = (this.definition.protocolVersion === '1.1' ? 'R' : 'result/') + (this.results.size + 1);
       const context = {start: this.start.input, in: input, out: output, result};
-      const routeIndex = spec.routes.findIndex(route => own(route, 'default') || matches(route.when, context));
-      const route = spec.routes[routeIndex];
+      const route = spec.routes.find(route => own(route, 'default') || matches(route.when, context));
       const exit = route.exit ?? route.default;
-      if (this.context && own(exit, 'next')) {
-        const target = this.definition.activities[exit.next];
-        for (const [field, expr] of Object.entries(exit.with ?? {})) {
-          if (own(target.input, field) && typeof expr === 'string' && expr.startsWith('in.') &&
-              !own(input, expr.slice(3)) && (own(p.input, expr.slice(3)) || own(spec.input, expr.slice(3) + '?'))) {
-            return finish('NOT_VISIBLE');
-          }
-        }
-      }
-      const item = this.context?.settlement(p, routeIndex, output);
+      const item = this.context?.settlement(p.binding, route.settle, context, material.refs);
       if (typeof item === 'string') return finish(item);
       const prepared = this.prepareHandoff(exit, context, {id: result, type: 'resultId', fields: spec.output, values: output});
       if (prepared.failure) return finish(prepared.failure);
       this.results.set(result, {activity, round, input, output, ...(event.basis && {basis: event.basis})});
       this.install(exit, context, prepared);
-      if (item) this.context.close(item, result, event.actor);
+      if (item) this.context.close(item, result);
       this.viewSeq++;
       outcome = 'accepted';
     }
@@ -475,7 +545,7 @@ function expandRefs(value, aliases) {
 // Each expected subset identifies one distinct row, including when two reports share a business key.
 function matchRows(expected, actual) {
   if (!Array.isArray(expected) || expected.length !== actual.length) return false;
-  const matches = (row, key, value) => value === null && (key === 'source' || key === 'settledBy')
+  const matches = (row, key, value) => value === null && ['basis', 'source', 'settledBy'].includes(key)
     ? !own(row, key) : own(row, key) && equal(value, row[key]);
   const assigned = new Map();
   function assign(index, tried) {
@@ -491,11 +561,12 @@ function matchRows(expected, actual) {
 }
 
 function checkWork(expected, view, label) {
-  fixtureFields(expected, ['input', 'inputSchema', 'items', 'pinned', 'actions', 'contextReceipt']);
+  fixtureFields(expected, ['input', 'inputSchema', 'items', 'pinned', 'actions', 'contextReceipt', 'materials']);
   for (const [key, value] of Object.entries(expected)) {
     let matches;
     if (key === 'input' || key === 'inputSchema') matches = equal(value, view[key] ?? {});
     else if (key === 'contextReceipt') matches = equal(value, view.contextReceipt ?? null);
+    else if (key === 'materials') matches = equal(value, view.materials ?? null);
     else if (key === 'actions') matches = Array.isArray(value) && equal([...value].sort(), [...(view.actions ?? [])].sort());
     else matches = matchRows(value, view[key] ?? []);
     requireThat(matches, label + ': getWork ' + key + ' differs: expected ' +

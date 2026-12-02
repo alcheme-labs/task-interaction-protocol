@@ -82,7 +82,7 @@ export function inspectContext(definition) {
   for (const [name, grant] of Object.entries(activities)) {
     requireThat(own(definition.activities, name), 'unknown context activity');
     const activity = definition.activities[name];
-    exactFields(grant, ['read', 'register', 'open', 'settle']);
+    exactFields(grant, ['read', 'register', 'open']);
     for (const [permission, catalog] of [['open', scopes], ['read', entries], ['register', entries]]) {
       const names = grant[permission] ?? [];
       requireThat(strings(names) && names.every(n => own(catalog, n)), 'invalid ' + permission + ' declaration');
@@ -97,19 +97,25 @@ export function inspectContext(definition) {
         scope = parent;
       }
     }
-    requireThat(Array.isArray(grant.settle ?? []), 'invalid settlement declaration');
-    const selectors = new Set();
-    for (const s of grant.settle ?? []) {
-      exactFields(s, ['route', 'entry', 'from', 'at']);
-      const route = activity.routes[s.route];
-      requireThat(Number.isSafeInteger(s.route) && s.route >= 0 && route, 'unknown settlement route');
+  }
+  for (const [name, activity] of Object.entries(definition.activities)) {
+    const readable = own(activities, name) ? activities[name].read ?? [] : [];
+    for (const [index, route] of activity.routes.entries()) {
+      if (!own(route, 'settle')) continue;
+      const s = route.settle;
+      exactFields(s, ['entry', 'from', 'at', 'versionFrom']);
       requireThat(s.at === 'accept' && !own(route.exit ?? route.default, 'wait'), 'local replay supports settlement on non-wait acceptance only');
       requireThat(readable.includes(s.entry) && entries[s.entry].kind === 'issue', 'issue settlement requires an authorized issue rule');
       const field = portName(s.from, /^(?:in|out)\.[^.]+$/);
-      const shapes = s.from.startsWith('in.') ? [activity.input] : settleShapes(activity, s.route);
+      const fromInput = s.from.startsWith('in.');
+      const shapes = fromInput ? [activity.input] : settleShapes(activity, index);
       requireThat(shapes.length && shapes.every(shape => shape[field] === 'ref'), 'settlement requires a mandatory mapped ref');
-      requireThat(!selectors.has(s.route), 'one issue settlement per selected route');
-      selectors.add(s.route);
+      if (own(s, 'versionFrom')) {
+        const versionField = portName(s.versionFrom, /^out\.[^.]+$/);
+        const outputs = settleShapes(activity, index);
+        requireThat(fromInput && outputs.length && outputs.every(shape => shape[versionField] === 'ref'),
+          'versionFrom requires an assigned issue input and a mandatory output ref');
+      }
     }
   }
 }
@@ -143,7 +149,7 @@ export class ReplayContext {
     return chain.map(([name], i) => ({name, id: JSON.stringify(chain.slice(0, i + 1))}));
   }
 
-  bind(activity, input, actor, inputSchema) {
+  bind(activity, input, actor) {
     const grant = own(this.rules.activities, activity) ? this.rules.activities[activity] : {};
     const chains = new Map(), joined = new Set(['[]']);
     for (const entry of grant.read ?? []) {
@@ -152,13 +158,7 @@ export class ReplayContext {
       const id = chain.at(-1)?.id ?? '[]';
       if (this.scopes.has(id)) joined.add(id);
     }
-    const pins = new Set(), results = new Set();
-    for (const [field, value] of Object.entries(input)) {
-      const type = inputSchema[field] ?? inputSchema[field + '?'];
-      if (type === 'ref' && isEntryRef(value)) pins.add(JSON.stringify([value.id, value.version]));
-      if (type === 'resultId') results.add(value);
-    }
-    return {actor, grant, chains, joined, pins, results, registered: new Set()};
+    return {actor, grant, chains, joined, registered: new Set()};
   }
 
   append(entry, key, scope, value, basis, source) {
@@ -191,6 +191,11 @@ export class ReplayContext {
       ref = item.history[ref.version - 1].value;
     }
     return false;
+  }
+
+  matchesIssue(ref, entries) {
+    const item = this.items.get(ref.id);
+    return item?.kind === 'issue' && entries.has(item.entry);
   }
 
   canRegister(binding, entry) {
@@ -228,14 +233,14 @@ export class ReplayContext {
   snapshot(binding, ref) {
     const item = this.items.get(ref.id);
     const {entry, key, kind} = item;
-    const {value, state, basis, source, originVersion, result, closer} = item.history[ref.version - 1];
+    const {value, state, basis, source, originVersion, result} = item.history[ref.version - 1];
     const visible = {entry, key, kind, ref};
     if (source.from) {
       visible.source = {instanceId: 'I1', startInput: source.from.slice(6)};
     } else if (source.actor === binding.actor || binding.pins.has(JSON.stringify([ref.id, originVersion]))) {
       visible.source = {instanceId: 'I1', workId: source.activity + ':' + source.round, round: source.round};
     }
-    if (result && (closer === binding.actor || binding.results.has(result))) {
+    if (binding.results.has(result)) {
       visible.settledBy = {instanceId: 'I1', resultId: result};
     }
     if (this.rules.entries[entry].valueType !== 'ref' || this.canRead(binding, value)) visible.value = value;
@@ -245,13 +250,17 @@ export class ReplayContext {
     return visible;
   }
 
-  projection(binding, input) {
+  projection(binding, material, terminal = false) {
+    const {refs, results} = material;
+    const sourceBinding = {...binding, results, pins: new Set(refs.map(ref => JSON.stringify([ref.id, ref.version])))};
     const items = [];
     const visited = new Set();
-    const pending = Object.values(input).filter(isEntryRef);
-    for (const item of this.items.values()) {
-      const {ref} = item.history.at(-1);
-      if (this.canRead(binding, ref)) pending.push(ref);
+    const pending = [...refs];
+    if (!terminal) {
+      for (const item of this.items.values()) {
+        const {ref} = item.history.at(-1);
+        if (this.canRead(binding, ref)) pending.push(ref);
+      }
     }
     const pinned = [];
     for (let i = 0; i < pending.length; i++) {
@@ -259,33 +268,33 @@ export class ReplayContext {
       const identity = JSON.stringify([ref.id, ref.version]);
       if (visited.has(identity) || !this.canRead(binding, ref)) continue;
       visited.add(identity);
-      const row = this.snapshot(binding, ref);
+      const row = this.snapshot(sourceBinding, ref);
       (ref.version === this.items.get(ref.id).history.length ? items : pinned).push(row);
       if (isEntryRef(row.value)) pending.push(row.value);
       if (row.basis) pending.push(...row.basis);
     }
-    const actions = (binding.grant.register ?? []).filter(entry => this.canRegister(binding, entry));
+    const actions = terminal ? [] : (binding.grant.register ?? []).filter(entry => this.canRegister(binding, entry));
     return {items, actions, ...(pinned.length > 0 && {pinned})};
   }
 
-  settlement(work, index, output) {
-    const rule = work.binding.grant.settle?.find(s => s.route === index);
+  settlement(binding, rule, candidate, assignedRefs) {
     if (!rule) return null;
     const [source, field] = rule.from.split('.');
-    const ref = (source === 'in' ? work.input : output)[field];
-    if (!this.canRead(work.binding, ref)) return 'NOT_VISIBLE';
+    const anchor = candidate[source][field];
+    const ref = rule.versionFrom ? candidate.out[rule.versionFrom.slice(4)] : anchor;
+    if (!this.canUse(binding, anchor) || !this.canUse(binding, ref)) return 'NOT_VISIBLE';
+    if (anchor.id !== ref.id) return 'rejected';
     const item = this.items.get(ref.id);
     if (item.entry !== rule.entry) return 'rejected';
-    const assigned = work.binding.registered.has(ref.id) ||
-      Object.values(work.input).some(value => isEntryRef(value) && value.id === ref.id);
+    const assigned = binding.registered.has(ref.id) || assignedRefs.some(value => value.id === ref.id);
     if (!assigned) return 'NOT_VISIBLE';
     if (item.history.at(-1).state === 'closed') return 'CLOSED_ISSUE';
     if (item.history.length !== ref.version) return 'VERSION_CONFLICT';
     return item;
   }
 
-  close(item, result, closer) {
+  close(item, result) {
     const original = item.history.at(-1);
-    item.history.push({...original, ref: {id: item.id, version: original.ref.version + 1}, state: 'closed', result, closer});
+    item.history.push({...original, ref: {id: item.id, version: original.ref.version + 1}, state: 'closed', result});
   }
 }

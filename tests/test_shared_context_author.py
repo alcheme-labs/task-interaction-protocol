@@ -34,33 +34,38 @@ class SharedContextAuthorTests(unittest.TestCase):
         self.assertIn("1.1", author.describe()["protocolVersions"])
         self.assertEqual(set(author.describe("1.1")["capabilities"]) - set(author.describe()["capabilities"]),
                          {"sharedContext"})
-        self.assertIn("dispatchBudget", author.describe("1.1")["profile"]["unavailable"])
+        unavailable = author.describe("1.1")["profile"]["unavailable"]
+        self.assertTrue({"sharedContext.crossInstance", "sharedContext.externalSettlement", "dispatchBudget"}
+                        <= set(unavailable))
         for path in (ROOT / "review.task.json", EXAMPLE, EXAMPLE.parent / "en" / EXAMPLE.name):
             author.validate(json.loads(path.read_text(encoding="utf-8")))
         doc = example()
         doc["protocolVersion"] = "1.0"
-        self.assert_problem(doc, path="/sharedContext")
+        self.assert_problem(doc)
 
     def test_grants_seeds_and_selectors_resolve_to_declared_names_and_types(self):
         replacements = [
-            ("scopes.figure.parent", "missing"),
-            ("scopes.figure.subject", "start.absent"),
-            ("entries.dispute.scope", "missing"),
-            ("entries.brief.initial.from", "start.absent"),
-            ("entries.brief.valueType", "bool"),
-            ("activities.inspect.open", ["missing"]),
-            ("activities.inspect.read", ["unknown"]),
-            ("activities.inspect.register", ["unknown"]),
-            ("activities.unassigned", {"read": ["dispute"]}),
-            ("activities.resolve.settle.0.route", 2),
-            ("activities.resolve.settle.0.entry", "brief"),
-            ("activities.resolve.settle.0.from", "out.conclusion"),
-            ("activities.resolve.settle.0.at", "resume"),
+            ("sharedContext.scopes.figure.parent", "missing"),
+            ("sharedContext.scopes.figure.subject", "start.absent"),
+            ("sharedContext.entries.dispute.scope", "missing"),
+            ("sharedContext.entries.brief.initial.from", "start.absent"),
+            ("sharedContext.entries.brief.valueType", "bool"),
+            ("sharedContext.activities.inspect.open", ["missing"]),
+            ("sharedContext.activities.inspect.read", ["unknown"]),
+            ("sharedContext.activities.inspect.register", ["unknown"]),
+            ("sharedContext.activities.unassigned", {"read": ["dispute"]}),
+            ("activities.resolve.routes.0.settle.route", 2),
+            ("activities.resolve.routes.0.settle.entry", "brief"),
+            ("activities.resolve.routes.0.settle.from", "in.absent"),
+            ("activities.resolve.routes.0.settle.from", "out.settledItem"),
+            ("activities.resolve.routes.0.settle.versionFrom", "in.item"),
+            ("activities.resolve.routes.0.settle.versionFrom", "out.conclusion"),
+            ("activities.resolve.routes.0.settle.at", "resume"),
         ]
         for field, value in replacements:
             with self.subTest(field=field):
                 doc = example()
-                target = doc["sharedContext"]
+                target = doc
                 *parents, leaf = field.split(".")
                 for parent in parents:
                     target = target[int(parent)] if isinstance(target, list) else target[parent]
@@ -71,7 +76,18 @@ class SharedContextAuthorTests(unittest.TestCase):
         grant = doc["sharedContext"]["activities"]["resolve"]
         grant["read"].remove("dispute")
         grant["register"].remove("dispute")
-        self.assert_problem(doc, path="/sharedContext/activities/resolve/settle/0/entry")
+        self.assert_problem(doc, path="/activities/resolve/routes/0/settle/entry")
+
+    def test_old_positional_settlement_and_settlement_without_context_are_invalid(self):
+        doc = example()
+        rule = doc["activities"]["resolve"]["routes"][0].pop("settle")
+        doc["sharedContext"]["activities"]["resolve"]["settle"] = [{**rule, "route": 0}]
+        self.assert_problem(doc, path="/sharedContext/activities/resolve/settle")
+
+        doc = json.loads((ROOT / "review.task.json").read_text(encoding="utf-8"))
+        doc["protocolVersion"] = "1.1"
+        doc["activities"]["draft"]["routes"][0]["settle"] = {"entry": "dispute", "from": "in.item", "at": "accept"}
+        self.assert_problem(doc, path="/activities/draft/routes/0/settle")
 
     def test_all_granted_scopes_have_resolvable_ancestor_subjects(self):
         doc = example()
@@ -90,30 +106,32 @@ class SharedContextAuthorTests(unittest.TestCase):
         edge = activity["routes"][0]["default"]
         activity["output"] = {"variants": {"defer": {}, "accept": {"resolved": "ref"}}}
         activity["routes"].insert(0, {"when": ["out.kind", "eq", "defer"], "exit": edge})
-        rules = doc["sharedContext"]["activities"]["resolve"]["settle"]
-        rules[0].update({"route": 1, "from": "out.resolved"})
+        settlement = activity["routes"][1]["settle"]
+        settlement["versionFrom"] = "out.resolved"
         author.validate(doc)
-        rules.append({**rules[0], "from": "in.item"})
-        self.assert_problem(doc, path="/sharedContext/activities/resolve/settle/1/route")
-        rules.pop()
+
+        output = activity["output"]["variants"]["accept"]
+        output["resolved"] = "text"
+        self.assert_problem(doc, path="/activities/resolve/routes/1/settle/versionFrom")
+        output["resolved"] = "ref"
+
         activity["routes"].pop(0)
-        rules[0]["route"] = 0
-        self.assert_problem(doc, path="/sharedContext/activities/resolve/settle/0/from")
+        self.assert_problem(doc, path="/activities/resolve/routes/0/settle/versionFrom")
 
     def test_wait_settlement_and_budget_fail_closed_in_the_offline_profile(self):
         doc = example()
-        rule = doc["sharedContext"]["activities"]["resolve"]["settle"][0]
         route = doc["activities"]["resolve"]["routes"][0]
+        rule = route["settle"]
         doc["sources"] = ["confirmation"]
         wait = {"mode": "observe", "source": "confirmation", "subject": "start.figure", "semantics": "state",
                 "fact": {"ready": "bool"}, "when": ["fact.ready", "eq", True], "resume": route["default"]}
         doc["waits"] = {"save": wait}
         route["default"] = {"wait": "save"}
-        self.assert_problem(doc, path="/sharedContext/activities/resolve/settle/0/at")
+        self.assert_problem(doc, path="/activities/resolve/routes/0/settle/at")
         rule["at"] = "resume"
-        self.assert_problem(doc, path="/sharedContext/activities/resolve/settle/0/at")
+        self.assert_problem(doc, path="/activities/resolve/routes/0/settle/at")
         wait.update({"mode": "request", "method": "save@1"})
-        self.assert_problem(doc, "UNSUPPORTED_CAPABILITY", "/waits/save")
+        self.assert_problem(doc, "UNSUPPORTED_CAPABILITY", "/activities/resolve/routes/0/settle/at")
         doc = example()
         doc["dispatchBudget"] = {"unit": "request", "limit": 1, "maxPerDispatch": 2}
         self.assert_problem(doc, path="/dispatchBudget/maxPerDispatch")

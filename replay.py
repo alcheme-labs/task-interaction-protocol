@@ -120,10 +120,12 @@ def check_profile(doc):
         else:
             check_ports(output, context_refs)
         routes = node["routes"]
-        if not routes or set(routes[-1]) != {"default"}:
+        settlement = {"settle"} if context_refs else set()
+        if not routes or "default" not in routes[-1]:
             raise ValueError("routes require a final default exit")
+        only(routes[-1], {"default"} | settlement)
         for route in routes[:-1]:
-            only(route, {"when", "exit"})
+            only(route, {"when", "exit"} | settlement)
             check_condition(route["when"])
             check_exit(route["exit"])
         check_exit(routes[-1]["default"])
@@ -301,44 +303,84 @@ class Instance:
             return declaration["variants"][values["kind"]]
         return declaration
 
-    def can_deliver(self, kind, value, activity, inputs, joined, prospective=None):
-        # Resolve declared ports, never interpret an arbitrary string as a result identifier.
+    def typed_fields(self, declaration, values):
+        for port, kind in self.ports_for(declaration, values).items():
+            field = port.removesuffix("?")
+            if field in values:
+                yield field, kind, values[field]
+
+    def material_record(self, kind, identifier, prospective):
+        if kind == "resultId":
+            record = prospective.get((kind, identifier)) or self.results.get(identifier)
+            if record is not None:
+                return self.doc["activities"][record["activity"]]["output"], record["output"]
+        else:
+            record = prospective.get((kind, identifier)) or self.facts.get(identifier)
+            if record is not None:
+                return self.doc["waits"][record["wait"]]["fact"], record["fact"]
+        return None
+
+    def readable_material(self, kind, value, activity, inputs, joined, prospective=None):
+        # Use the same declared fields for handoff, pin expansion and settlement.
+        refs = []
+        materials = {"results": {}, "facts": {}, "resources": []}
         pending = [(kind, value)]
-        seen = set()
+        prospective = prospective or {}
         while pending:
             kind, value = pending.pop()
             if kind == "ref":
                 if not self.context.can_use(value, activity, inputs, joined):
-                    return False
-            elif kind in ("resultId", "factId") and (kind, value) not in seen:
-                seen.add((kind, value))
-                record = (prospective or {}).get((kind, value))
-                if kind == "resultId":
-                    record = record or self.results.get(value)
-                    if record is None:
-                        return False
-                    body = record["output"]
-                    types = self.ports_for(self.doc["activities"][record["activity"]]["output"], body)
-                else:
-                    record = record or self.facts.get(value)
-                    if record is None:
-                        return False
-                    body = record["fact"]
-                    types = self.doc["waits"][record["wait"]]["fact"]
-                pending.extend((t, body[k.removesuffix("?")]) for k, t in types.items()
-                               if k.removesuffix("?") in body)
-        return True
+                    return None
+                refs.append(value)
+            elif kind in ("resultId", "factId"):
+                records = materials["results" if kind == "resultId" else "facts"]
+                if value in records:
+                    continue
+                record = self.material_record(kind, value, prospective)
+                if record is None:
+                    return None
+                declaration, body = record
+                records[value] = body
+                pending.extend((t, field_value) for _, t, field_value in self.typed_fields(declaration, body))
+        return refs, materials
 
-    def visible_values(self, declaration, values):
-        if not self.context:
-            return values.copy()
-        ports = self.ports_for(declaration, values)
+    def can_deliver(self, kind, value, activity, inputs, joined, prospective=None):
+        return self.readable_material(kind, value, activity, inputs, joined, prospective) is not None
+
+    def project_fields(self, declaration, values, activity, inputs):
         visible = values.copy()
-        for port, kind in ports.items():
-            key = port.removesuffix("?")
-            if key in values and not self.can_deliver(kind, values[key], self.name, self.inputs, self.context.joined):
+        refs = []
+        materials = {"results": {}, "facts": {}, "resources": []}
+        for key, kind, value in self.typed_fields(declaration, values):
+            found = self.readable_material(kind, value, activity, inputs, self.context.joined)
+            if found is None:
                 del visible[key]
-        return visible
+                continue
+            field_refs, nested = found
+            refs.extend(field_refs)
+            materials["results"].update(nested["results"])
+            materials["facts"].update(nested["facts"])
+        return visible, refs, materials
+
+    def read_terminal(self, actor):
+        final_id, decision_id = self.terminal_results
+        decision = self.results[decision_id]
+        activity, inputs = decision["activity"], decision["input"]
+        if actor != self.bindings[self.doc["activities"][activity]["assignee"]]:
+            return {}
+        refs = []
+        materials = {"results": {}, "facts": {}, "resources": []}
+        for result_id in dict.fromkeys((final_id, decision_id)):
+            declaration, body = self.material_record("resultId", result_id, {})
+            visible, result_refs, nested = self.project_fields(declaration, body, activity, inputs)
+            refs.extend(result_refs)
+            materials["results"].update(nested["results"])
+            materials["facts"].update(nested["facts"])
+            materials["results"][result_id] = visible
+        view = {"materials": materials}
+        if refs:
+            view.update(self.context.project(activity, inputs, actor, refs, materials["results"], terminal=True))
+        return view
 
     def read_work(self, actor, request_id=None):
         if actor not in self.bindings.values():
@@ -348,15 +390,26 @@ class Instance:
             receipt = self.registration_receipt(actor, request_id)
             if receipt:
                 view["contextReceipt"] = receipt
+        if self.phase == "DONE" and self.context:
+            view.update(self.read_terminal(actor))
         if self.phase != "OPEN" or actor != self.bindings[self.doc["activities"][self.name]["assignee"]]:
             return "progress", view
         view["inputSchema"] = self.doc["activities"][self.name]["input"]
-        view["input"] = self.visible_values(view["inputSchema"], self.inputs)
+        view["input"] = self.inputs.copy()
         if self.context:
-            results = {view["input"][k.removesuffix("?")] for k, t in view["inputSchema"].items()
-                       if t == "resultId" and k.removesuffix("?") in view["input"]}
-            view.update(self.context.project(self.name, view["input"], actor, results))
+            view["input"], refs, materials = self.project_fields(view["inputSchema"], self.inputs, self.name, self.inputs)
+            if materials["results"] or materials["facts"]:
+                view["materials"] = materials
+            view.update(self.context.project(self.name, self.inputs, actor, refs, materials["results"]))
         return "work", view
+
+    def matches_assigned_issue(self, activity, field, value):
+        rules = (route["settle"] for route in self.doc["activities"][activity]["routes"] if "settle" in route)
+        entries = {rule["entry"] for rule in rules if rule["from"] == f"in.{field}"}
+        if not entries:
+            return True
+        item = self.context.resolve(value)
+        return item is not None and item.entry in entries
 
     def prepare_delivery(self, edge, context, prospective=None, from_signal=False):
         """Validate and project the actual successor before accepting its predecessor."""
@@ -386,29 +439,30 @@ class Instance:
         if self.context:
             ports = self.doc["activities"][destination]["input"]
             joined = self.context.membership(destination, inputs)
+            failure = None
             for declaration, kind in ports.items():
                 key = declaration.removesuffix("?")
-                if key not in inputs:
-                    if declaration.endswith("?"):
-                        continue
-                    return ("not_matched(invalidated)" if from_signal else "invalidated"), None
-                if self.can_deliver(kind, inputs[key], destination, inputs, joined, prospective):
+                if (key in inputs and self.can_deliver(kind, inputs[key], destination, inputs, joined, prospective)
+                        and self.matches_assigned_issue(destination, key, inputs[key])):
                     continue
                 if declaration.endswith("?"):
-                    del inputs[key]
+                    inputs.pop(key, None)
                     continue
                 source = sources.get(key)
                 if from_signal:
                     return "not_matched(invalidated)", None
                 if source == "result" or isinstance(source, str) and source.startswith("out."):
-                    return "rejected", None
-                return "invalidated", None
+                    failure = failure or "rejected"
+                else:
+                    failure = "invalidated"
             if rework is not None:
                 baseline = rework[0]
                 types = self.ports_for(self.doc["activities"][destination]["output"], baseline)
                 if any(not self.can_deliver(t, baseline[k.removesuffix("?")], destination, inputs, joined, prospective)
                        for k, t in types.items() if k.removesuffix("?") in baseline):
                     return "invalidated", None
+            if failure:
+                return failure, None
         return None, (destination, inputs, rework)
 
     def transition(self, edge, context, delivery=None):
@@ -426,7 +480,9 @@ class Instance:
             self.waits[self.last_wait] = {"subject": subject, "context": context.copy(), "version": -1,
                                           "fact": None, "consumed": False}
         else:
-            self.final = self.results[read(edge["end"], context)]["output"]
+            final_id = read(edge["end"], context)
+            self.final = self.results[final_id]["output"]
+            self.terminal_results = (final_id, context["result"])
             self.phase = "DONE"
 
     def submit(self, event):
@@ -473,40 +529,38 @@ class Instance:
                 return finish("rejected")
             output = {**baseline, **output}
         basis = event.get("basis", [])
-        inputs = self.visible_values(node["input"], self.inputs)
+        inputs = self.inputs.copy()
         if self.context:
+            inputs, refs, _ = self.project_fields(node["input"], self.inputs, self.name, self.inputs)
             if not isinstance(basis, list) or not all(is_ref(ref) for ref in basis):
                 return finish("rejected")
             if any(port not in inputs for port in node["input"] if not port.endswith("?")):
                 return "NOT_VISIBLE"
         if not self.valid(node["output"], output):
             return finish("rejected")
-        if self.context and (len(self.visible_values(node["output"], output)) != len(output)
-                             or any(not self.context.can_use(ref, self.name, self.inputs) for ref in basis)):
-            return "NOT_VISIBLE"
+        if self.context:
+            visible, _, _ = self.project_fields(node["output"], output, self.name, self.inputs)
+            if len(visible) != len(output) or any(not self.context.can_use(ref, self.name, self.inputs) for ref in basis):
+                return "NOT_VISIBLE"
         result_id = f"R{len(self.results) + 1}"
         context = {"start": self.start_input, "in": inputs, "out": output, "result": result_id}
-        index = len(node["routes"]) - 1
-        edge = node["routes"][index]["default"]
-        for i, route in enumerate(node["routes"][:-1]):
-            if matches(route["when"], context):
-                index, edge = i, route["exit"]
-                break
-        closes = []
-        if self.context:
-            failure, closes = self.context.settlement(self.name, self.inputs, index, context,
-                                                       (actor, self.name, self.round))
+        route = next(route for route in node["routes"] if "default" in route or matches(route["when"], context))
+        edge = route.get("exit", route.get("default"))
+        issue = None
+        if "settle" in route:
+            failure, issue = self.context.settlement(route["settle"], self.name, self.inputs, context,
+                                                     (actor, self.name, self.round), refs)
             if failure:
                 return finish(failure) if failure == "rejected" else failure
-        result = {"activity": self.name, "round": self.round, "input": self.inputs,
+        result = {"activity": self.name, "round": self.round, "input": inputs,
                   "output": output, "basis": tuple(basis)}
         failure, delivery = self.prepare_delivery(edge, context, {("resultId", result_id): result})
         if failure:
             return finish(failure)
         self.results[result_id] = result
         self.transition(edge, context, delivery)
-        if closes:
-            self.context.close(closes, result_id, actor)
+        if issue:
+            self.context.close(issue, result_id)
         return finish("accepted")
 
     def signal(self, event):
@@ -583,7 +637,7 @@ def matches_rows(expected, rows):
         return False
     for index, row in enumerate(rows):
         def matches_field(key, value):
-            if value is None and key in ("source", "settledBy"):
+            if value is None and key in ("basis", "source", "settledBy"):
                 return key not in row
             return key in row and equal(value, row[key])
 
@@ -594,11 +648,11 @@ def matches_rows(expected, rows):
 
 
 def check_work_view(expected, actual):
-    only(expected, {"input", "inputSchema", "actions", "items", "pinned", "contextReceipt"})
+    only(expected, {"input", "inputSchema", "actions", "items", "pinned", "contextReceipt", "materials"})
     for key, value in expected.items():
         if key in ("input", "inputSchema"):
             matched = equal(value, actual.get(key, {}))
-        elif key == "contextReceipt":
+        elif key in ("contextReceipt", "materials"):
             matched = equal(value, actual.get(key))
         elif key == "actions":
             matched = isinstance(value, list) and sorted(value) == sorted(actual.get(key, []))

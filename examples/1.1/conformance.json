@@ -69,7 +69,7 @@
             "actions": ["observations", "calibration", "dispute"]
           }},
         {"op": "registerContext", "actor": "P2", "key": "p2-observe", "entry": "observations", "businessKey": "axis", "value": "纵轴步长为 2。", "as": "obsB"},
-        {"op": "submit", "actor": "P2", "key": "hidden-basis", "output": {"conclusion": "原图上第 69 天的柱高为 12。"}, "basis": [{"$context": "note"}]},
+        {"op": "submit", "actor": "P2", "key": "hidden-basis", "output": {"conclusion": "原图上第 69 天的柱高为 12。", "settledItem": {"$context": "issue"}}, "basis": [{"$context": "note"}]},
         {"op": "getWork", "actor": "P2", "key": "both-observations", "expectWork": {
             "items": [
               {"entry": "brief", "key": "commission", "kind": "evidence", "value": "核对图一第 69 天的读数。"},
@@ -78,10 +78,11 @@
               {"entry": "dispute", "key": "day-69", "ref": {"$context": "issueRetry"}, "kind": "issue", "value": "第 69 天的柱高需要复核。", "state": "open", "basis": [{"$context": "obsA"}]}
             ]
           }},
-        {"op": "submit", "actor": "P2", "key": "confirm", "output": {"conclusion": "原图上第 69 天的柱高为 12。"}, "basis": [{"$context": "obsB"}]},
-        {"op": "submit", "actor": "P2", "key": "confirm", "output": {"conclusion": "原图上第 69 天的柱高为 12。"}, "basis": [{"$context": "obsB"}]},
+        {"op": "submit", "actor": "P2", "key": "confirm", "output": {"conclusion": "原图上第 69 天的柱高为 12。", "settledItem": {"$context": "issue"}}, "basis": [{"$context": "obsB"}]},
+        {"op": "submit", "actor": "P2", "key": "confirm", "output": {"conclusion": "原图上第 69 天的柱高为 12。", "settledItem": {"$context": "issue"}}, "basis": [{"$context": "obsB"}]},
         {"op": "getWork", "actor": "P3", "key": "current-and-pinned", "expectWork": {
             "input": {"item": {"$context": "issue"}, "decision": "R2"},
+            "materials": {"results": {"R2": {"conclusion": "原图上第 69 天的柱高为 12。", "settledItem": {"$context": "issue"}}}, "facts": {}, "resources": []},
             "actions": ["dispute"],
             "items": [
               {"entry": "privateNote", "key": "day-69", "ref": {"$context": "note"}, "kind": "evidence", "value": "首读为 12。"},
@@ -95,14 +96,20 @@
         {"op": "submit", "actor": "P3", "key": "received", "output": {}},
         {"op": "getWork", "actor": "P3", "key": "after-completion", "expectWork": {
             "input": {},
-            "items": [],
+            "materials": {"results": {"R2": {"conclusion": "原图上第 69 天的柱高为 12。", "settledItem": {"$context": "issue"}}, "R3": {}}, "facts": {}, "resources": []},
             "actions": [],
-            "pinned": []
+            "items": [{"entry": "privateNote", "ref": {"$context": "note"}, "value": "首读为 12。"}],
+            "pinned": [
+              {"entry": "dispute", "ref": {"$context": "issue"}, "state": "open", "basis": [{"$context": "note"}], "settledBy": null}
+            ]
+          }},
+        {"op": "getWork", "actor": "P1", "key": "no-terminal-details", "expectWork": {
+            "input": {}, "materials": null, "items": [], "actions": [], "pinned": []
           }}
       ],
-      "expect": ["OPEN:inspect:1", "OPEN:inspect:1", "OPEN:inspect:1", "OPEN:inspect:1", "OPEN:inspect:1", "OPEN:inspect:1", "OPEN:inspect:1", "OPEN:inspect:1", "OPEN:inspect:1", "OPEN:inspect:1", "OPEN:inspect:1", "OPEN:inspect:1", "OPEN:inspect:1", "OPEN:inspect:1", "OPEN:resolve:1", "OPEN:resolve:1", "OPEN:resolve:1", "OPEN:resolve:1", "OPEN:resolve:1", "OPEN:resolve:1", "OPEN:resolve:1", "OPEN:resolve:1", "OPEN:resolve:1", "OPEN:resolve:1", "OPEN:deliver:1", "OPEN:deliver:1", "OPEN:deliver:1", "OPEN:deliver:1", "DONE", "DONE"],
-      "outcomes": ["work", "NOT_VISIBLE", "progress", "FORBIDDEN", "registered", "registered", "registered", "registered", "KEY_CONFLICT", "work", "rejected", "STALE_VIEW", "STALE_VIEW", "accepted", "registered", "STALE_WORK", "progress", "progress", "progress", "work", "registered", "NOT_VISIBLE", "work", "accepted", "accepted", "work", "CLOSED_ISSUE", "accepted", "progress"],
-      "final": {"conclusion": "原图上第 69 天的柱高为 12。"}
+      "expect": ["OPEN:inspect:1", "OPEN:inspect:1", "OPEN:inspect:1", "OPEN:inspect:1", "OPEN:inspect:1", "OPEN:inspect:1", "OPEN:inspect:1", "OPEN:inspect:1", "OPEN:inspect:1", "OPEN:inspect:1", "OPEN:inspect:1", "OPEN:inspect:1", "OPEN:inspect:1", "OPEN:inspect:1", "OPEN:resolve:1", "OPEN:resolve:1", "OPEN:resolve:1", "OPEN:resolve:1", "OPEN:resolve:1", "OPEN:resolve:1", "OPEN:resolve:1", "OPEN:resolve:1", "OPEN:resolve:1", "OPEN:resolve:1", "OPEN:deliver:1", "OPEN:deliver:1", "OPEN:deliver:1", "OPEN:deliver:1", "DONE", "DONE", "DONE"],
+      "outcomes": ["work", "NOT_VISIBLE", "progress", "FORBIDDEN", "registered", "registered", "registered", "registered", "KEY_CONFLICT", "work", "rejected", "STALE_VIEW", "STALE_VIEW", "accepted", "registered", "STALE_WORK", "progress", "progress", "progress", "work", "registered", "NOT_VISIBLE", "work", "accepted", "accepted", "work", "CLOSED_ISSUE", "accepted", "progress", "progress"],
+      "final": {"conclusion": "原图上第 69 天的柱高为 12。", "settledItem": {"id": "C4", "version": 1}}
     },
     {
       "name": "value-cas-and-stale-issue-version",
@@ -136,7 +143,7 @@
               {"entry": "dispute", "key": "day-69", "ref": {"$context": "first"}, "kind": "issue", "value": "第 69 天的柱高需要复核。", "state": "open", "basis": [{"$context": "axis1"}]}
             ]
           }},
-        {"op": "submit", "actor": "P2", "key": "settle-old", "output": {"conclusion": "原图上第 69 天的柱高为 12。"}, "basis": [{"$context": "axis1"}]},
+        {"op": "submit", "actor": "P2", "key": "settle-old", "output": {"conclusion": "原图上第 69 天的柱高为 12。", "settledItem": {"$context": "first"}}, "basis": [{"$context": "axis1"}]},
         {"op": "getWork", "actor": "P2", "key": "conflict-keeps-work-open", "expectWork": {
             "items": [
               {"entry": "brief", "key": "commission", "kind": "evidence", "value": "核对图一第 69 天的读数。"},
@@ -147,11 +154,35 @@
               {"entry": "calibration", "key": "axis", "ref": {"$context": "axis1"}, "kind": "value", "value": "每格为 1。"},
               {"entry": "dispute", "key": "day-69", "ref": {"$context": "first"}, "kind": "issue", "value": "第 69 天的柱高需要复核。", "state": "open", "basis": [{"$context": "axis1"}]}
             ]
+          }},
+        {"op": "submit", "actor": "P2", "key": "settle-old", "output": {"conclusion": "原图上第 69 天的柱高为 12。", "settledItem": {"$context": "first"}}, "basis": [{"$context": "axis1"}]},
+        {"op": "registerContext", "actor": "P2", "key": "another-issue", "entry": "dispute", "businessKey": "day-68", "value": "核对第 68 天的柱高。", "as": "other"},
+        {"op": "submit", "actor": "P2", "key": "substitute-issue", "output": {"conclusion": "原图上第 69 天的柱高为 12。", "settledItem": {"$context": "other"}}},
+        {"op": "registerContext", "actor": "P2", "key": "rechecked", "entry": "observations", "businessKey": "day-69", "value": "已用第二版标定核对第 69 天的柱高。", "basis": [{"$context": "axis2"}], "as": "rechecked"},
+        {"op": "submit", "actor": "P2", "key": "settle-current", "output": {"conclusion": "按第二版标定重新核对，原图上第 69 天的柱高为 12。", "settledItem": {"$context": "second"}}, "basis": [{"$context": "rechecked"}]},
+        {"op": "getWork", "actor": "P3", "key": "read-recovered-handoff", "expectWork": {
+            "input": {"item": {"$context": "first"}, "decision": "R2"},
+            "materials": {"results": {"R2": {"conclusion": "按第二版标定重新核对，原图上第 69 天的柱高为 12。", "settledItem": {"$context": "second"}}}, "facts": {}, "resources": []},
+            "items": [
+              {"entry": "dispute", "key": "day-69", "ref": {"$context": "second", "version": 3}, "state": "closed", "settledBy": {"instanceId": "I1", "resultId": "R2"}},
+              {"entry": "dispute", "key": "day-68", "ref": {"$context": "other"}, "state": "open", "settledBy": null}
+            ],
+            "pinned": [
+              {"entry": "dispute", "ref": {"$context": "first"}, "value": "第 69 天的柱高需要复核。", "state": "open", "basis": null},
+              {"entry": "dispute", "ref": {"$context": "second"}, "value": "另一标记指向相邻的柱子。", "state": "open", "basis": null}
+            ]
+          }},
+        {"op": "submit", "actor": "P3", "key": "received-recovery", "output": {}},
+        {"op": "getWork", "actor": "P3", "key": "read-completed-recovery", "expectWork": {
+            "materials": {"results": {"R2": {"conclusion": "按第二版标定重新核对，原图上第 69 天的柱高为 12。", "settledItem": {"$context": "second"}}, "R3": {}}, "facts": {}, "resources": []},
+            "items": [],
+            "actions": [],
+            "pinned": [{"entry": "dispute", "ref": {"$context": "second"}, "value": "另一标记指向相邻的柱子。", "basis": null}]
           }}
       ],
-      "expect": ["OPEN:inspect:1", "OPEN:inspect:1", "OPEN:inspect:1", "OPEN:inspect:1", "OPEN:inspect:1", "OPEN:inspect:1", "OPEN:inspect:1", "OPEN:inspect:1", "OPEN:inspect:1", "OPEN:inspect:1", "OPEN:resolve:1", "OPEN:resolve:1", "OPEN:resolve:1", "OPEN:resolve:1"],
-      "outcomes": ["registered", "registered", "VERSION_CONFLICT", "registered", "VERSION_CONFLICT", "STALE_VIEW", "registered", "registered", "work", "accepted", "work", "VERSION_CONFLICT", "work"],
-      "final": null
+      "expect": ["OPEN:inspect:1", "OPEN:inspect:1", "OPEN:inspect:1", "OPEN:inspect:1", "OPEN:inspect:1", "OPEN:inspect:1", "OPEN:inspect:1", "OPEN:inspect:1", "OPEN:inspect:1", "OPEN:inspect:1", "OPEN:resolve:1", "OPEN:resolve:1", "OPEN:resolve:1", "OPEN:resolve:1", "OPEN:resolve:1", "OPEN:resolve:1", "OPEN:resolve:1", "OPEN:resolve:1", "OPEN:deliver:1", "OPEN:deliver:1", "DONE", "DONE"],
+      "outcomes": ["registered", "registered", "VERSION_CONFLICT", "registered", "VERSION_CONFLICT", "STALE_VIEW", "registered", "registered", "work", "accepted", "work", "VERSION_CONFLICT", "work", "VERSION_CONFLICT", "registered", "rejected", "registered", "accepted", "work", "accepted", "progress"],
+      "final": {"conclusion": "按第二版标定重新核对，原图上第 69 天的柱高为 12。", "settledItem": {"id": "C3", "version": 2}}
     },
     {
       "name": "reject-unreadable-handoff-and-correct",
@@ -195,17 +226,29 @@
       "events": [
         {"op": "registerContext", "actor": "P1", "key": "axis", "entry": "calibration", "businessKey": "axis", "value": "每格为 1。", "as": "calibration"},
         {"op": "submit", "actor": "P1", "key": "wrong-kind", "output": {"kind": "report", "issue": {"$context": "calibration"}}},
-        {"op": "submit", "actor": "P2", "key": "try-to-close-value", "output": {"conclusion": "原图上第 69 天的柱高为 12。"}},
-        {"op": "getWork", "actor": "P2", "key": "value-still-present", "expectWork": {
-            "input": {"item": {"$context": "calibration"}},
+        {"op": "getWork", "actor": "P2", "key": "wrong-kind-no-successor", "expectWork": {
+            "input": {}, "items": [], "actions": [], "pinned": []
+          }},
+        {"op": "getWork", "actor": "P1", "key": "value-still-present", "expectWork": {
+            "input": {"figure": "Fig-1"},
             "items": [
               {"entry": "brief", "key": "commission", "kind": "evidence", "value": "核对图一第 69 天的读数。"},
               {"entry": "calibration", "key": "axis", "ref": {"$context": "calibration"}, "kind": "value", "value": "每格为 1。"}
             ]
+          }},
+        {"op": "registerContext", "actor": "P1", "key": "real-issue", "entry": "dispute", "businessKey": "day-69", "value": "第 69 天的柱高需要复核。", "as": "correctIssue"},
+        {"op": "submit", "actor": "P1", "key": "correct-kind", "output": {"kind": "report", "issue": {"$context": "correctIssue"}}},
+        {"op": "getWork", "actor": "P2", "key": "real-issue-assigned", "expectWork": {
+            "input": {"item": {"$context": "correctIssue"}},
+            "items": [
+              {"entry": "brief", "key": "commission", "kind": "evidence", "value": "核对图一第 69 天的读数。"},
+              {"entry": "calibration", "key": "axis", "ref": {"$context": "calibration"}, "kind": "value", "value": "每格为 1。"},
+              {"entry": "dispute", "key": "day-69", "ref": {"$context": "correctIssue"}, "state": "open"}
+            ]
           }}
       ],
-      "expect": ["OPEN:inspect:1", "OPEN:inspect:1", "OPEN:resolve:1", "OPEN:resolve:1", "OPEN:resolve:1"],
-      "outcomes": ["registered", "accepted", "rejected", "work"],
+      "expect": ["OPEN:inspect:1", "OPEN:inspect:1", "OPEN:inspect:1", "OPEN:inspect:1", "OPEN:inspect:1", "OPEN:inspect:1", "OPEN:resolve:1", "OPEN:resolve:1"],
+      "outcomes": ["registered", "rejected", "progress", "work", "registered", "accepted", "work"],
       "final": null
     }
   ]

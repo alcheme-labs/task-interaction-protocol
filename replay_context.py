@@ -74,7 +74,7 @@ def check_context_profile(doc):
                     not isinstance(seed["key"], str) or not seed["key"].strip()):
                 raise ValueError("local launch seed requires a named, typed root text or boolean input")
     for activity, grant in grants.items():
-        fields(grant, ("open", "read", "register", "settle"))
+        fields(grant, ("open", "read", "register"))
         if activity not in doc["activities"]:
             raise ValueError("unknown activity in shared context")
         node = doc["activities"][activity]
@@ -92,35 +92,32 @@ def check_context_profile(doc):
                 if namespace == "in" and node["input"].get(field_name) != "text":
                     raise ValueError("scope subject requires a mandatory work input")
                 scope = rule["parent"]
-        assigned_routes = set()
-        if not isinstance(grant.get("settle", []), list):
-            raise ValueError("invalid settlement list")
-        for settle in grant.get("settle", []):
-            keys = ("at", "entry", "route", "from")
-            fields(settle, keys, keys)
+    for activity, node in doc["activities"].items():
+        readers = set(grants.get(activity, {}).get("read", []))
+        routes = node["routes"]
+        for index, route in enumerate(routes):
+            if "settle" not in route:
+                continue
+            settle = route["settle"]
+            keys = ("at", "entry", "from")
+            fields(settle, (*keys, "versionFrom"), keys)
             if settle["at"] != "accept":
                 raise ValueError("external settlement requires a host provider")
             if settle["entry"] not in readers or entries[settle["entry"]]["kind"] != "issue":
                 raise ValueError("settlement requires read access to an issue")
-            index = settle["route"]
-            routes = node["routes"]
-            if not integer(index) or not 0 <= index < len(routes) or index in assigned_routes:
-                raise ValueError("settlement requires one declared route")
-            index = int(index)
-            route = routes[index]
             if "wait" in route.get("exit", route.get("default", {})):
                 raise ValueError("local settlement requires a non-wait exit")
             namespace, field_name = port(settle["from"], ("in", "out"))
-            if namespace == "in":
-                shapes = [node["input"]]
-            elif "variants" not in node["output"]:
-                shapes = [node["output"]]
-            else:
-                shapes = [shape for kind, shape in node["output"]["variants"].items()
-                          if selects_variant(routes, index, kind)]
-            if not shapes or any(shape.get(field_name) != "ref" for shape in shapes):
+            output = node["output"]
+            shapes = ([shape for kind, shape in output["variants"].items()
+                       if selects_variant(routes, index, kind)] if "variants" in output else [output])
+            source = [node["input"]] if namespace == "in" else shapes
+            if not source or any(shape.get(field_name) != "ref" for shape in source):
                 raise ValueError("settlement requires a mandatory typed ref on its selected route")
-            assigned_routes.add(index)
+            if "versionFrom" in settle:
+                _, field_name = port(settle["versionFrom"], ("out",))
+                if namespace != "in" or not shapes or any(shape.get(field_name) != "ref" for shape in shapes):
+                    raise ValueError("settlement version requires an input anchor and a mandatory output ref")
 
 
 def selects_variant(routes, index, kind):
@@ -250,7 +247,7 @@ class SharedContext:
         return [entry for entry in grant.get("register", [])
                 if self.can_open(self.scope(self.entries[entry]["scope"], inputs), grant)]
 
-    def snapshot(self, ref, activity, inputs, actor, visible_results):
+    def snapshot(self, ref, activity, inputs, actor, material_refs, visible_results):
         item = self.resolve(ref)
         revision = item.history[int(ref["version"]) - 1]
         data = {"entry": item.entry, "key": item.key, "ref": ref,
@@ -262,11 +259,11 @@ class SharedContext:
             data["source"] = {"instanceId": "I1", "startInput": source[1].split(".")[1]}
         else:
             source_ref = {"id": item.id, "version": revision["sourceVersion"]}
-            if source[0] == actor or source_ref in inputs.values():
+            if source[0] == actor or source_ref in material_refs:
                 data["source"] = {"instanceId": "I1", "workId": f"{source[1]}:{source[2]}", "round": source[2]}
-        settlement = revision.get("settledBy")
-        if settlement and (settlement[0] == actor or settlement[1] in visible_results):
-            data["settledBy"] = {"instanceId": "I1", "resultId": settlement[1]}
+        result_id = revision.get("settledBy")
+        if result_id in visible_results:
+            data["settledBy"] = {"instanceId": "I1", "resultId": result_id}
         value = revision["value"]
         if not is_ref(value) or self.can_read(value, activity, inputs):
             data["value"] = value
@@ -275,13 +272,16 @@ class SharedContext:
             data["basis"] = basis
         return data
 
-    def project(self, activity, inputs, actor, visible_results):
-        items = [self.snapshot(item.ref, activity, inputs, actor, visible_results) for item in self.items.values()
-                 if self.can_read(item.ref, activity, inputs)]
-        view = {"items": items, "actions": self.actions(activity, inputs)}
+    def project(self, activity, inputs, actor, material_refs, visible_results, terminal=False):
+        def snapshot(ref):
+            return self.snapshot(ref, activity, inputs, actor, material_refs, visible_results)
+
+        items = [] if terminal else [snapshot(item.ref) for item in self.items.values()
+                                    if self.can_read(item.ref, activity, inputs)]
+        view = {"items": items, "actions": [] if terminal else self.actions(activity, inputs)}
         # Follow only the edges actually released in each projected revision.
         seen = {(row["ref"]["id"], row["ref"]["version"]) for row in items}
-        queue = [ref for ref in inputs.values() if is_ref(ref)]
+        queue = list(material_refs)
         for row in items:
             queue.extend(row.get("basis", []))
             if is_ref(row.get("value")):
@@ -293,8 +293,8 @@ class SharedContext:
             if identity in seen or not self.can_read(ref, activity, inputs):
                 continue
             seen.add(identity)
-            row = self.snapshot(ref, activity, inputs, actor, visible_results)
-            pinned.append(row)
+            row = snapshot(ref)
+            (items if ref == self.resolve(ref).ref else pinned).append(row)
             queue.extend(row.get("basis", []))
             if is_ref(row.get("value")):
                 queue.append(row["value"])
@@ -328,30 +328,28 @@ class SharedContext:
         self.joined.update(chain)
         return "registered", self.record(scope, entry, key, value, basis, source)
 
-    def settlement(self, activity, inputs, route_index, candidate, source):
-        to_close = []
-        for settle in self.activities.get(activity, {}).get("settle", []):
-            if settle["route"] != route_index:
-                continue
-            namespace, field_name = settle["from"].split(".")
-            ref = candidate[namespace].get(field_name)
-            if not self.can_use(ref, activity, inputs):
-                return "NOT_VISIBLE", []
-            item = self.resolve(ref)
-            if item.entry != settle["entry"] or item.id in to_close:
-                return "rejected", []
-            mapped = any(is_ref(value) and value["id"] == item.id for value in inputs.values())
-            issued = any(version["source"] == source for version in item.history)
-            if not (mapped or issued):
-                return "NOT_VISIBLE", []
-            if item.history[-1]["state"] == "closed":
-                return "CLOSED_ISSUE", []
-            if ref != item.ref:
-                return "VERSION_CONFLICT", []
-            to_close.append(item.id)
-        return None, to_close
+    def settlement(self, rule, activity, inputs, candidate, source, material_refs):
+        namespace, field_name = rule["from"].split(".")
+        anchor = candidate[namespace].get(field_name)
+        if not self.can_use(anchor, activity, inputs):
+            return "NOT_VISIBLE", None
+        item = self.resolve(anchor)
+        if item.entry != rule["entry"]:
+            return "rejected", None
+        mapped = any(ref["id"] == item.id for ref in material_refs)
+        issued = any(version["source"] == source for version in item.history)
+        if not (mapped or issued):
+            return "NOT_VISIBLE", None
+        ref = anchor
+        if "versionFrom" in rule:
+            ref = candidate["out"][rule["versionFrom"].split(".")[1]]
+            if ref["id"] != item.id:
+                return "rejected", None
+        if item.history[-1]["state"] == "closed":
+            return "CLOSED_ISSUE", None
+        if ref != item.ref:
+            return "VERSION_CONFLICT", None
+        return None, item
 
-    def close(self, identifiers, result_id, actor):
-        for identity in identifiers:
-            item = self.items[identity]
-            item.history.append({**item.history[-1], "state": "closed", "settledBy": (actor, result_id)})
+    def close(self, item, result_id):
+        item.history.append({**item.history[-1], "state": "closed", "settledBy": result_id})

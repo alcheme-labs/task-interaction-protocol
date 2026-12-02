@@ -95,6 +95,116 @@ class PublishedReplayTests(unittest.TestCase):
             ["OPEN:inspect:1"] * 2 + ["WAIT:ready"] * 4,
             ["registered", "accepted", "not_matched(invalidated)", "not_matched(invalidated)", "progress"])
 
+    def test_mapped_result_pins_and_assigns_a_nested_issue(self):
+        task, start, event = self.handoff_example()
+        inspect = task["activities"]["inspect"]
+        resolve = task["activities"]["resolve"]
+        for route in inspect["routes"]:
+            edge = route.get("exit") or route["default"]
+            edge["with"] = {"bundle": "result"}
+        resolve["input"] = {"bundle": "resultId"}
+        resolve["routes"] = [{
+            "default": {"next": "deliver", "with": {"item": "out.settledItem", "decision": "result"}},
+            "settle": {"entry": "dispute", "from": "out.settledItem", "at": "accept"},
+        }]
+        old = event["corrected-handoff"]["output"]["issue"]
+        latest = {"$context": "new-report"}
+        first = event["release-issue"]
+        report = {**first, "key": "new-report", "value": "A second report for the same issue.", "as": "new-report"}
+        other = {"$context": "other-issue"}
+        unrelated = {**first, "key": "other-issue", "businessKey": "day-68", "as": "other-issue"}
+        open_issue = {"entry": "dispute", "key": first["businessKey"], "kind": "issue", "state": "open"}
+        other_issue = {**open_issue, "key": unrelated["businessKey"], "ref": other}
+        read = {"op": "getWork", "actor": "P2", "key": "read-nested-revision", "expectWork": {
+            "input": {"bundle": "R1"},
+            "materials": {"results": {"R1": event["corrected-handoff"]["output"]}, "facts": {}, "resources": []},
+            "pinned": [{**open_issue, "ref": old, "value": first["value"]}],
+            "items": [{"entry": "brief"}, {**open_issue, "ref": latest}, other_issue],
+        }}
+        output = {"conclusion": "Checked the current issue.", "settledItem": latest}
+        settle = {"op": "submit", "actor": "P2", "key": "settle-nested-revision", "output": output}
+        substitute = {**settle, "key": "settle-unassigned-issue", "output": {**output, "settledItem": other}}
+        verify = {"op": "getWork", "actor": "P3", "key": "verify-nested-settlement", "expectWork": {
+            "input": {"item": latest, "decision": "R2"},
+            "items": [{**open_issue, "ref": {**latest, "version": 3}, "state": "closed",
+                       "settledBy": {"instanceId": "I1", "resultId": "R2"}}, other_issue],
+            "materials": {"results": {"R2": output}, "facts": {}, "resources": []},
+        }}
+        self.check_variant(task, start, [first, report, unrelated, event["corrected-handoff"], read, substitute, settle, verify],
+                           ["OPEN:inspect:1"] * 4 + ["OPEN:resolve:1"] * 3 + ["OPEN:deliver:1"] * 2,
+                           ["registered", "registered", "registered", "accepted", "work", "NOT_VISIBLE", "accepted", "work"])
+
+    def test_inherited_required_failure_wins_in_either_port_order(self):
+        task, start, event = self.handoff_example()
+        inspect, resolve, deliver = (task["activities"][name] for name in ("inspect", "resolve", "deliver"))
+        for fields in inspect["output"]["variants"].values():
+            fields["carried"] = "ref"
+        for route in inspect["routes"]:
+            edge = route.get("exit") or route["default"]
+            edge["with"]["carried"] = "out.carried"
+        resolve["input"]["carried"] = "ref"
+        resolve["output"]["newEvidence"] = "ref"
+        resolve["routes"][0]["default"]["with"].update(carried="in.carried", newEvidence="out.newEvidence")
+        issue = event["corrected-handoff"]["output"]["issue"]
+        inherited = {"$context": "inherited"}
+        fresh = {"$context": "fresh"}
+        record_inherited = {"op": "registerContext", "actor": "P1", "key": "inspect-observation",
+                            "entry": "observations", "businessKey": "axis", "value": "Inspection", "as": "inherited"}
+        handoff = {**event["corrected-handoff"], "output": {**event["corrected-handoff"]["output"], "carried": inherited}}
+        record_fresh = {**record_inherited, "actor": "P2", "key": "resolve-observation", "value": "Review", "as": "fresh"}
+        submit = {"op": "submit", "actor": "P2", "key": "handoff-two-unreadable-fields",
+                  "output": {"conclusion": "Checked the reading.", "settledItem": issue, "newEvidence": fresh}}
+        read = {"op": "getWork", "actor": "P2", "key": "read-unsettled-issue", "expectWork": {
+            "input": {"item": issue, "carried": inherited},
+            "items": [{"entry": "brief"}, {"entry": "dispute", "ref": issue, "state": "open", "settledBy": None},
+                      {"entry": "observations", "ref": inherited}, {"entry": "observations", "ref": fresh}],
+        }}
+        original_ports = deliver["input"].copy()
+        for first, second in (("carried", "newEvidence"), ("newEvidence", "carried")):
+            with self.subTest(first_failed_port=first):
+                deliver["input"] = {**original_ports, first: "ref", second: "ref"}
+                self.check_variant(task, start,
+                    [event["release-issue"], record_inherited, handoff, record_fresh, submit, submit, read],
+                    ["OPEN:inspect:1"] * 3 + ["OPEN:resolve:1"] * 5,
+                    ["registered", "registered", "accepted", "registered", "invalidated", "invalidated", "work"])
+
+    def test_inserting_an_earlier_exit_does_not_move_settlement(self):
+        task, start, event = self.handoff_example()
+        routes = task["activities"]["resolve"]["routes"]
+        routes.insert(0, {"when": ["out.conclusion", "eq", "Needs another check."], "exit": routes[0]["default"]})
+        issue = event["corrected-handoff"]["output"]["issue"]
+        for conclusion, state, version in (("Needs another check.", "open", 1), ("Checked.", "closed", 2)):
+            with self.subTest(conclusion=conclusion):
+                submit = {"op": "submit", "actor": "P2", "key": "resolve-result",
+                          "output": {"conclusion": conclusion, "settledItem": issue}}
+                settled_by = {"instanceId": "I1", "resultId": "R2"} if state == "closed" else None
+                read = {"op": "getWork", "actor": "P3", "key": "read-settlement-result", "expectWork": {
+                    "input": {"item": issue, "decision": "R2"},
+                    "items": [{"entry": "dispute", "ref": {**issue, "version": version}, "state": state,
+                               "settledBy": settled_by}],
+                }}
+                self.check_variant(task, start, [event["release-issue"], event["corrected-handoff"], submit, read],
+                                   ["OPEN:inspect:1"] * 2 + ["OPEN:resolve:1"] + ["OPEN:deliver:1"] * 2,
+                                   ["registered", "accepted", "accepted", "work"])
+
+    def test_settlement_link_requires_readable_result_in_work_view(self):
+        task, start, event = self.handoff_example()
+        deliver = task["activities"]["deliver"]
+        deliver["assignee"] = "checker"
+        deliver["input"].pop("decision")
+        deliver["routes"] = [{"default": {"end": "result"}}]
+        task["activities"]["resolve"]["routes"][0]["default"]["with"].pop("decision")
+        issue = event["corrected-handoff"]["output"]["issue"]
+        submit = {"op": "submit", "actor": "P2", "key": "resolve-result",
+                  "output": {"conclusion": "Checked.", "settledItem": issue}}
+        read = {"op": "getWork", "actor": "P2", "key": "read-own-closure", "expectWork": {
+            "input": {"item": issue}, "materials": None,
+            "items": [{"entry": "dispute", "ref": {**issue, "version": 2}, "state": "closed", "settledBy": None}],
+        }}
+        self.check_variant(task, start, [event["release-issue"], event["corrected-handoff"], submit, read],
+                           ["OPEN:inspect:1"] * 2 + ["OPEN:resolve:1"] + ["OPEN:deliver:1"] * 2,
+                           ["registered", "accepted", "accepted", "work"])
+
 
 if __name__ == "__main__":
     unittest.main()

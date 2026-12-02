@@ -165,7 +165,6 @@ class Definition:
         self.activities = document["activities"]
         self.waits = document.get("waits", {})
         self.context = document.get("sharedContext")
-        self.settlements = {}
         self.start_scope = fields("start", ports(document["start"]["input"], ("start", "input")))
         self.inputs = {
             name: ports(activity["input"], ("activities", name, "input"),
@@ -212,11 +211,11 @@ class Definition:
         guard_value(wait["when"], facts, "fact", wait_path + ("when",))
         return wait["resume"], {**scope, **facts, "factId": Port("factId")}, wait_path + ("resume",)
 
-    def exit(self, source, index, route, scope, path):
-        settlement = self.settlements.get((source, index))
-        if settlement is not None:
-            selector, selector_path = settlement
-            require_value(scope, selector, Port("ref"), selector_path)
+    def exit(self, source, wrapper, key, scope, path):
+        route = wrapper[key]
+        if "settle" in wrapper:
+            self.verify_settlement(source, wrapper["settle"], route, scope, path + ("settle",))
+        path += (key,)
         if "wait" in route:
             route, scope, path = self.wait(route["wait"], scope, path)
         if "next" in route:
@@ -271,7 +270,7 @@ class Definition:
             for i, route in enumerate(routes):
                 route_path = path + ("routes", i)
                 if "default" in route:
-                    self.exit(name, i, route["default"], scope, route_path + ("default",))
+                    self.exit(name, route, "default", scope, route_path)
                     used_routes.add(i)
                     break
                 expression, literal = guard_value(route["when"], scope, "out", route_path + ("when",))
@@ -282,7 +281,7 @@ class Definition:
                         continue
                 if literal in excluded[expression]:
                     continue
-                self.exit(name, i, route["exit"], scope, route_path + ("exit",))
+                self.exit(name, route, "exit", scope, route_path)
                 used_routes.add(i)
                 excluded[expression].add(literal)
                 if (kind is not None and expression == "out.kind") or excluded[expression] == {True, False}:
@@ -366,25 +365,23 @@ class Definition:
                 current = scopes[current]["parent"]
             resolved.update(chain)
 
-    def verify_settlement(self, name, rule, path, entries, readable):
+    def verify_settlement(self, name, rule, edge, scope, path):
+        if self.context is None:
+            invalid(path, "Route settlement requires sharedContext.")
+        readable = self.context["activities"].get(name, {}).get("read", [])
         entry = rule["entry"]
-        if entry not in readable or entries[entry]["kind"] != "issue":
+        if entry not in readable or self.context["entries"][entry]["kind"] != "issue":
             invalid(path + ("entry",), "Settlement requires a declared issue entry granted in read.")
-        routes = self.activities[name]["routes"]
-        index = int(rule["route"])
-        if index >= len(routes):
-            invalid(path + ("route",), f"No route at index {index} in activity {name!r}.")
-        if (name, index) in self.settlements:
-            invalid(path + ("route",), "Each activity route may select at most one issue to settle.")
-        route = routes[index]
-        edge = route.get("default", route.get("exit"))
         wait = edge.get("wait")
         if rule["at"] == "accept" and wait is not None:
             invalid(path + ("at",), "Accept settlement requires a route without a wait.")
         if rule["at"] == "resume" and self.waits.get(wait, {}).get("mode") != "request":
             invalid(path + ("at",), "Resume settlement requires a route entering a declared request-mode wait.")
-        # activity() visits each variant that can actually take this route.
-        self.settlements[name, index] = (rule["from"], path + ("from",))
+        require_value(scope, rule["from"], Port("ref"), path + ("from",))
+        if "versionFrom" in rule:
+            require_value(scope, rule["versionFrom"], Port("ref"), path + ("versionFrom",))
+        if rule["at"] == "resume":
+            unsupported(path + ("at",), "Local fixtures do not support sharedContext.externalSettlement.")
 
     def verify_shared_context(self):
         scopes = self.context["scopes"]
@@ -415,9 +412,6 @@ class Definition:
             for i, entry in enumerate(grant.get("register", [])):
                 if entry not in readable:
                     invalid(path + ("register", i), "An entry granted for registration must also appear in read.")
-            for i, rule in enumerate(grant.get("settle", [])):
-                self.verify_settlement(name, rule, path + ("settle", i), entries, readable)
-
             available = {**self.start_scope, **fields("in", self.inputs[name])}
             resolved = {"$root"}
             for scope in sorted(used_scopes):
@@ -646,11 +640,13 @@ def describe(version="1.0"):
         profile["sharedContext"] = {
             "scope": "One task instance with a root and named child scopes bound to required text subjects.",
             "entries": ["evidence", "value", "issue"],
-            "grants": ["open", "read", "register", "settle"],
+            "grants": ["open", "read", "register"],
             "settlementPhases": ["accept"],
+            "settlement": "Declare settle on the selected route. An optional versionFrom names the submitted ref for the same fixed input issue.",
             "refs": "With sharedContext declared, activity inputs and outputs may carry local versioned context refs.",
         }
-        profile["unavailable"].extend(["external resource authority", "settlement on request-wait resume", "dispatchBudget"])
+        profile["unavailable"].extend(["external resource authority", "sharedContext.crossInstance",
+                                       "sharedContext.externalSettlement", "dispatchBudget"])
     return result
 
 

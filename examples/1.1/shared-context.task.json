@@ -25,8 +25,11 @@
       "goal": "回到原图核对指定事项，附上依据并提交正式结论。",
       "execution": {"kind": "rule"},
       "input": {"item": "ref", "note?": "ref"},
-      "output": {"conclusion": "text"},
-      "routes": [{"default": {"next": "deliver", "with": {"item": "in.item", "decision": "result", "note": "in.note"}}}]
+      "output": {"conclusion": "text", "settledItem": "ref"},
+      "routes": [{
+        "default": {"next": "deliver", "with": {"item": "in.item", "decision": "result", "note": "in.note"}},
+        "settle": {"entry": "dispute", "from": "in.item", "versionFrom": "out.settledItem", "at": "accept"}
+      }]
     },
     "deliver": {
       "assignee": "recipient",
@@ -59,8 +62,7 @@
       },
       "resolve": {
         "read": ["brief", "observations", "calibration", "dispute"],
-        "register": ["observations", "calibration", "dispute"],
-        "settle": [{"route": 0, "entry": "dispute", "from": "in.item", "at": "accept"}]
+        "register": ["observations", "calibration", "dispute"]
       },
       "deliver": {"read": ["dispute", "privateNote"], "register": ["dispute"]}
     }

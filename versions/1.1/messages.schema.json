@@ -86,7 +86,7 @@
       "additionalProperties": false
     },
     "getWorkResult": {
-      "$comment": "getWork is read-only. Include context only for visible work, and include contextReceipt only for a currently visible registration receipt. Pending work exposes no writing actions. A context item may show current status without substituting a different version for an input.",
+      "$comment": "getWork is read-only. Include context only for visible work or authorized terminal results, and include contextReceipt only for a currently visible registration receipt. Pending and completed work expose no writing actions. A context item may show current status without substituting a different version for an input or result reference.",
       "type": "object",
       "required": ["instanceId", "definition", "viewSeq", "lifecycle", "position", "allowedActions"],
       "properties": {
@@ -123,7 +123,22 @@
         },
         {
           "if": {"required": ["context"]},
-          "then": {"required": ["work"]}
+          "then": {
+            "$comment": "For a completed view, materials.results must include an authorized selected final or decision result from position. Start from references in visible fields of those selected results and check current authorization for each current item or pinned version returned.",
+            "anyOf": [
+              {"required": ["work"]},
+              {
+                "required": ["materials"],
+                "properties": {
+                  "position": {
+                    "properties": {"state": {"const": "COMPLETED"}},
+                    "anyOf": [{"required": ["finalResultId"]}, {"required": ["decisionResultId"]}]
+                  },
+                  "materials": {"properties": {"results": {"minProperties": 1}}}
+                }
+              }
+            ]
+          }
         },
         {
           "if": {"properties": {"allowedActions": {"contains": {"const": "registerContext"}}}},
@@ -133,7 +148,7 @@
       ]
     },
     "contextView": {
-      "$comment": "Items are the latest authorized projections. Pinned includes authorized historical versions needed by this work when their exact refs are absent from items.",
+      "$comment": "Items are the latest authorized projections. Pinned includes authorized historical versions referenced by the work or selected terminal results when their exact refs are absent from items.",
       "type": "object",
       "required": ["items", "actions"],
       "properties": {

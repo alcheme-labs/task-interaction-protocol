@@ -179,6 +179,39 @@ class SharedContextWireTests(unittest.TestCase):
         self.expect(True, envelope("1.1", "getWork", result=progress))
         self.expect(False, envelope("1.1", "getWork", result={**progress, "context": read_only["context"]}))
 
+    def test_completed_work_can_resolve_exact_deliverable_references_without_actions(self):
+        original = {"id": "finding", "version": 1}
+        pinned = {"entry": "dispute", "key": "day-69", "ref": original, "kind": "issue", "state": "open"}
+        current = {**pinned, "ref": {**original, "version": 2}, "state": "closed",
+                   "settledBy": {"instanceId": "I", "resultId": "R2"}}
+        progress = {
+            "instanceId": "I", "definition": "published@1", "viewSeq": 3, "lifecycle": "completed",
+            "position": {"state": "COMPLETED"}, "allowedActions": []
+        }
+        materials = {"results": {"R2": {"issue": original}}, "facts": {}, "resources": []}
+        context = {"items": [current], "pinned": [pinned], "actions": []}
+        for selector in ("finalResultId", "decisionResultId"):
+            with self.subTest(selector=selector):
+                terminal = {**progress, "position": {**progress["position"], selector: "R2"}, "materials": materials}
+                self.expect(True, envelope("1.0", "getWork", result=terminal))
+                self.expect(False, envelope("1.0", "getWork", result={**terminal, "context": context}))
+                resolved = {**terminal, "context": context}
+                self.expect(True, envelope("1.1", "getWork", result=resolved))
+                self.expect(False, envelope("1.1", "getWork", result={
+                    **resolved, "materials": {**materials, "results": {}},
+                }))
+                self.expect(False, envelope("1.1", "getWork", result={
+                    **resolved, "context": {**context, "actions": ["dispute"]},
+                }))
+                self.expect(False, envelope("1.1", "getWork", result={**resolved, "allowedActions": ["submitResult"]}))
+                without_materials = {field: value for field, value in resolved.items() if field != "materials"}
+                self.expect(False, envelope("1.1", "getWork", result=without_materials))
+
+        self.expect(True, envelope("1.1", "getWork", result=progress))
+        self.expect(False, envelope("1.1", "getWork", result={**progress, "materials": materials, "context": context}))
+        waiting = {**progress, "position": {"state": "WAITING_EXTERNAL", "waitId": "W"}}
+        self.expect(False, envelope("1.1", "getWork", result={**waiting, "context": context}))
+
     def test_submission_freezes_versioned_evidence(self):
         params = {
             "instanceId": "I", "workId": "W", "round": 1, "expectedViewSeq": 1,
