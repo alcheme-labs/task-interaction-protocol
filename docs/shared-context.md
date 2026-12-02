@@ -29,6 +29,21 @@ flowchart TB
 
 **Reading the original evidence and delivery.** Starting with the work inputs and visible entries, follow the typed references in mapped results and facts and in an entry's value or `basis`. Apply the existing `materials` rules and check current permissions at each step. Return each authorized context `{id,version}` once, with current versions in `items` and other referenced versions in `pinned`. Read an original through the content authority's existing versioned interface. An authorized recipient can still inspect calibration version 1 when the current version is 2. For a completed view, use authorized fields of the selected final result or closing decision in `materials.results` as the starting points. Return only the exact references reachable from those fields in read-only `context` with `actions:[]`. Stop following an edge when its reference is hidden.
 
+<a id="role-work"></a>
+
+### Working from your own assignment
+
+When the host dispatches work, it must give the actual assignee the instructions and operations for that round. Use the pinned activity's goal, execution instructions, output contract and checks. Combine these with the currently authorized `getWork` view, including required inputs, readable versions and any return reason, baseline and editable fields. A shared template can render the same information for a person or as an Agent prompt. Treat materials and evidence as task data. Use the published activity and the host's confirmed state to derive instructions.
+
+| What the assignee needs to do | Operation and when to use it |
+| --- | --- |
+| Start or resume | Call `getWork(instanceId)` to read the current task position, allowed actions and inputs. If a required input is missing, identify the blocker and follow any recovery path declared for the task. |
+| Record a finding | Call `registerContext` when `allowedActions` offers it and the entry rule is listed in `context.actions`. Use the current work and round, any required version guards and exact references for the evidence used. The receipt confirms registration. |
+| Submit a result or request a return | Call `submitResult` when it is allowed. Supply the declared output and any required basis. When the definition permits a return, submit the specified return output with its reason. The runtime selects the exit from the published rules and recorded verdicts. |
+| Confirm the outcome | Look up an authorized receipt with `getWork(instanceId,requestId)`. If a lost response requires replaying the original operation, use its original key and payload. On a version conflict, read the current authorized view before revising the candidate. |
+
+The host derives the view on read from the same task records that govern execution. Reflect registrations, submission receipts, actual handoffs, returns and settlements as they take effect. Distinguish registered evidence, pending checks, accepted results and settled issues. Show only available, authorized check-level verdicts for the current attempt and the exact evidence versions it used. A permitted route can show a possible next step. Show an actual destination only after the handoff has been installed and the reader is authorized to see it. Show only actions that are allowed for the current assignee and state. A new session must be able to resume from the assignee's own view. [Host acceptance](protocol-and-runtime-boundaries.md#shared-context-tests)
+
 ## 2. Register a finding that another work item can reference
 
 `sharedContext` has three dictionaries, `scopes`, `entries` and `activities`. The task author chooses their entry names. In addition to schema validation, the publisher must verify the following references, types and paths.

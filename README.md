@@ -4,7 +4,7 @@ English · [简体中文](README.zh-CN.md)
 
 A task definition says who owes a deliverable, what counts as acceptance, and where the work goes next. A task service registers the definition and records each submission, decision and handoff. People and agents use the same authorized operations. Implementers choose the language, database, transport and model.
 
-The 1.1 draft lets a work item pass the exact evidence, shared value or open question its successor needs. In a paper task, the first assignee records a disputed reading from Figure 1. The next assignee opens their own work item, follows the reference to that report and submits a finding. The runtime checks the evidence required by the task and records which result closed the question. Tasks define their roles and routes. [Shared context rules and diagrams](docs/shared-context.md) · [1.1 host acceptance cases](docs/protocol-and-runtime-boundaries.md#shared-context-tests)
+The 1.1 draft lets a work item pass the exact evidence, shared value or open question its successor needs. In a paper task, the first assignee records a disputed reading from Figure 1. The next assignee opens their own work item, follows the reference to that report and submits a finding. The runtime checks the evidence required by the task and records which result closed the question. Tasks define their roles and routes. [Shared context rules and diagrams](docs/shared-context.md) · [Role instructions and operations](docs/shared-context.md#role-work) · [1.1 host acceptance cases](docs/protocol-and-runtime-boundaries.md#shared-context-tests)
 
 | Protocol version | Task to try | Definition and message formats |
 | --- | --- | --- |
