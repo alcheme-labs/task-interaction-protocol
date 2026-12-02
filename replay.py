@@ -12,7 +12,8 @@ import sys
 from collections import Counter
 from pathlib import Path
 
-from replay_context import SharedContext, check_context_profile, integer, is_ref
+from replay_context import (EVIDENCE_REQUIRED, SharedContext, check_context_profile, evidence_criterion,
+                            integer, is_ref, required_issue_inputs)
 
 
 MISSING = object()
@@ -109,7 +110,7 @@ def check_profile(doc):
     for node in doc["activities"].values():
         only(node, {"assignee", "goal", "execution", "input", "output", "routes", "checks", "resourceUses"})
         only(node["execution"], {"kind", "instructions"})
-        if node["execution"]["kind"] != "rule" or node.get("checks") or node.get("resourceUses"):
+        if node["execution"]["kind"] != "rule" or (node.get("checks") and not context_refs) or node.get("resourceUses"):
             raise ValueError("execution requires a method, check or resource provider outside the replay profile")
         check_ports(node["input"], context_refs)
         output = node["output"]
@@ -209,6 +210,7 @@ class Instance:
         self.start_input = start["input"].copy()
         if "sharedContext" in doc:
             self.context = SharedContext(doc["sharedContext"], self.start_input)
+            self.issue_inputs = required_issue_inputs(doc)
         self.open_work(entry["activity"], mapped(entry.get("with", {}), {"start": self.start_input}))
 
     def valid(self, ports, value):
@@ -398,7 +400,11 @@ class Instance:
             view.update(self.read_terminal(actor))
         if self.phase != "OPEN" or actor != self.bindings[self.doc["activities"][self.name]["assignee"]]:
             return "progress", view
-        view["inputSchema"] = self.doc["activities"][self.name]["input"]
+        activity = self.doc["activities"][self.name]
+        view["goal"] = activity["goal"]
+        if activity.get("checks"):
+            view["checks"] = [evidence_criterion(activity, check) for check in activity["checks"]]
+        view["inputSchema"] = activity["input"]
         view["input"], refs, materials = self.project_fields(view["inputSchema"], self.inputs, self.name, self.inputs)
         if self.rework:
             joined = self.context.joined if self.context else None
@@ -416,15 +422,16 @@ class Instance:
         return "work", view
 
     def matches_assigned_issue(self, activity, field, value):
-        rules = (route["settle"] for route in self.doc["activities"][activity]["routes"] if "settle" in route)
-        entries = {rule["entry"] for rule in rules if rule["from"] == f"in.{field}"}
-        if not entries:
+        entries = self.issue_inputs.get((activity, field))
+        if entries is None:
             return True
         item = self.context.resolve(value)
         return item is not None and item.entry in entries
 
-    def prepare_delivery(self, edge, context, prospective=None, from_signal=False):
+    def prepare_delivery(self, edge, context, prospective=None, from_signal=False, *, rejected_fields=None):
         """Validate and project the actual successor before accepting its predecessor."""
+        if rejected_fields is None:
+            rejected_fields = set()
         if "next" in edge:
             destination = edge["next"]
             sources = edge.get("with", {})
@@ -442,6 +449,8 @@ class Instance:
                     return "not_matched(invalidated)", None
                 field = edge["base"] if not original or original["activity"] != destination else edge["reason"]
                 from_candidate = field == "result" or isinstance(field, str) and field.startswith("out.")
+                if from_candidate and field != "result":
+                    rejected_fields.add(field[4:])
                 return ("rejected" if from_candidate else "invalidated"), None
             inputs = original["input"].copy()
             sources = {key: edge["base"] for key in inputs}
@@ -465,6 +474,14 @@ class Instance:
                     return "not_matched(invalidated)", None
                 if source == "result" or isinstance(source, str) and source.startswith("out."):
                     failure = failure or "rejected"
+                    if source == "result":
+                        # Point to the submitted field, never the receiver's private material.
+                        declaration = self.doc["activities"][self.name]["output"]
+                        for field, field_type, value in self.typed_fields(declaration, context["out"]):
+                            if not self.can_deliver(field_type, value, destination, inputs, joined, prospective):
+                                rejected_fields.add(field)
+                    else:
+                        rejected_fields.add(source[4:])
                 else:
                     failure = "invalidated"
             if rework is not None and not self.can_deliver("resultId", rework["base"], destination, inputs, joined,
@@ -526,7 +543,9 @@ class Instance:
         if version_11 and (not integer(seq) or seq != self.view_seq):
             return "STALE_VIEW"
 
-        def finish(outcome, result_id=None):
+        rejected_fields = set()
+
+        def finish(outcome, result_id=None, reason=None, basis_error=False):
             self.view_seq += 1
             row = {"target": target, "digest": payload, "outcome": outcome, "viewSeq": seq}
             if version_11:
@@ -534,7 +553,12 @@ class Instance:
                 if outcome == "accepted":
                     details.update(resultId=result_id, transitionId=f"T{self.view_seq}", appliedSeq=self.view_seq)
                 elif outcome == "rejected":
-                    details.update(reason="The candidate does not satisfy the activity or handoff contract.", paths=[])
+                    fields = rejected_fields
+                    if self.rework:
+                        fields = fields.intersection(self.rework["edit"])
+                    details.update(reason=reason or "The candidate does not satisfy the activity or handoff contract.",
+                                   paths=["/basis"] if basis_error else sorted(
+                                       "/output/" + field.replace("~", "~0").replace("/", "~1") for field in fields))
                 else:
                     details.update(reason="The required handoff cannot be installed.")
                 row["receipt"] = {"requestId": event["key"], "attemptId": f"A{len(self.submissions) + 1}",
@@ -558,6 +582,12 @@ class Instance:
             if any(port not in inputs for port in node["input"] if not port.endswith("?")):
                 return "NOT_VISIBLE"
         if not self.valid(node["output"], output):
+            for check in node.get("checks", []):
+                field = check["with"]["evidence"][4:]
+                if isinstance(output, dict) and not is_ref(output.get(field)):
+                    rejected_fields.add(field)
+            if rejected_fields:
+                return finish("rejected", reason=EVIDENCE_REQUIRED)
             return finish("rejected")
         if self.context:
             visible, _, _ = self.project_fields(node["output"], output, self.name, self.inputs)
@@ -570,15 +600,30 @@ class Instance:
         issue = settlement_failure = None
         if "settle" in route:
             settlement_failure, issue = self.context.settlement(route["settle"], self.name, self.inputs, context,
-                                                                 (actor, self.name, self.round), refs)
+                                                                (actor, self.name, self.round), refs, rejected_fields)
             # A permanent delivery failure takes priority over a correctable settlement rejection.
             if settlement_failure not in (None, "rejected"):
                 return settlement_failure
         result = {"activity": self.name, "round": self.round, "input": inputs,
                   "output": output, "basis": tuple(basis)}
-        failure, delivery = self.prepare_delivery(edge, context, {("resultId", result_id): result})
+        failure, delivery = self.prepare_delivery(edge, context, {("resultId", result_id): result},
+                                                  rejected_fields=rejected_fields)
         if failure or settlement_failure:
-            return finish(failure or settlement_failure)
+            reason = ("Supply references permitted for this handoff." if failure else
+                      "Check the issue required by the selected settlement rule.")
+            return finish(failure or settlement_failure, reason=reason)
+        missing_basis = False
+        for check in node.get("checks", []):
+            args = mapped(check["with"], context)
+            if not self.context.verifies_issue(args["entry"], args["evidence"], args["issue"],
+                                               (actor, self.name, self.round)):
+                rejected_fields.add(check["with"]["evidence"][4:])
+            elif args["evidence"] not in basis:
+                missing_basis = True
+        if rejected_fields:
+            return finish("rejected", reason=EVIDENCE_REQUIRED)
+        if missing_basis:
+            return finish("rejected", reason="Include the submitted evidence reference in basis.", basis_error=True)
         self.results[result_id] = result
         self.transition(edge, context, delivery)
         if issue:
@@ -694,12 +739,12 @@ def matches_rows(expected, rows):
 
 
 def check_work_view(expected, actual):
-    only(expected, {"input", "inputSchema", "actions", "actionInputs", "items", "pinned", "contextReceipt",
+    only(expected, {"goal", "checks", "input", "inputSchema", "actions", "actionInputs", "items", "pinned", "contextReceipt",
                     "receipt", "materials", "rework"})
     for key, value in expected.items():
         if key in ("input", "inputSchema"):
             matched = equal(value, actual.get(key, {}))
-        elif key in ("actionInputs", "contextReceipt", "receipt", "materials", "rework"):
+        elif key in ("goal", "checks", "actionInputs", "contextReceipt", "receipt", "materials", "rework"):
             matched = equal(value, actual.get(key))
         elif key == "actions":
             matched = isinstance(value, list) and sorted(value) == sorted(actual.get(key, []))
@@ -761,6 +806,8 @@ def first_work(doc, case):
     if run.context:
         _, visible = run.read_work(run.bindings[role])
         result["input"] = visible["input"]
+        if "checks" in visible:
+            result["checks"] = visible["checks"]
         result["context"] = {key: visible[key] for key in ("items", "pinned", "actions", "actionInputs") if key in visible}
     return result
 

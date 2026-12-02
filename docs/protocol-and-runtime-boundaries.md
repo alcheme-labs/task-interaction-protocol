@@ -79,11 +79,11 @@ activities:
     goal: Choose the result to adopt or specify what needs revision
     execution: {kind: rule, instructions: Review this result. Give a reason if you return it.}
     input: {item: resultId, "evidence?": factId}
-    output: {variants: {return: {reason: text}, finish: {}}}
+    output: {variants: {return: {reason: text}, approve: {}}}
     routes:
-      - when: [out.kind, eq, return]
-        exit: {return: A, base: in.item, edit: [artifact, needsExternal], reason: out.reason}
-      - default: {end: in.item}
+      - when: [out.kind, eq, approve]
+        exit: {end: in.item}
+      - default: {return: A, base: in.item, edit: [artifact, needsExternal], reason: out.reason}
 waits:
   externalReady:
     mode: request
@@ -294,7 +294,7 @@ In `ACTIVE/OPEN` and `ACTIVE/PENDING` callers with work-detail access may read t
     "execution": {"kind":"rule","instructions":"Review this result. Give a reason if you return it."},
     "inputSchema": {"item":"resultId","evidence?":"factId"},
     "input": {"item":"FA1","evidence":"F1"},
-    "output": {"variants":{"return":{"reason":"text"},"finish":{}}}, "checks": []
+    "output": {"variants":{"return":{"reason":"text"},"approve":{}}}, "checks": []
   },
   "materials": {
     "results":{"FA1":{"artifact":{"id":"asset","version":1},"needsExternal":true}},
@@ -475,10 +475,10 @@ This trace uses D@1. The contributor is P1, the reviewer P2 and the initial mate
 | C passes. Accept FA1 and register W1 with request E1. | Waiting on W1 / 4 | 1 |
 | The reminder is delivered. S returns `ready=false` for E1. | Waiting on W1 / 4 | 1 |
 | S returns `ready=true` for E1, then replays the original key. | B-1 open / 5 with `{item:FA1,evidence:F1}` | 1 |
-| P2 submits `{kind: return, reason: "Revise the artifact and reselect the route"}`. Accept FB1. | A-2 open / 6 with original `{basis:M@1}` and rework baseline FA1 | 2 |
+| P2 submits `{kind: return, reason: "Revise the artifact and reselect the route"}`. Take the default route and accept FB1. | A-2 open / 6 with original `{basis:M@1}` and rework baseline FA1 | 2 |
 | P1 submits V2 with `needsExternal=false`. C is required again. | A-2 pending / 7 | 2 |
 | C passes. Accept FA2 and take the default route. | B-2 open / 8 with only `{item:FA2}` | 3 |
-| P2 submits `{kind: finish}`. Accept FB2. | Completed / 9 with final deliverable FA2 and closing decision FB2 | 4 |
+| P2 submits `{kind: approve}`. Take the explicit end route and accept FB2. | Completed / 9 with final deliverable FA2 and closing decision FB2 | 4 |
 
 <a id="tests"></a>
 

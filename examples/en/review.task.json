@@ -28,8 +28,8 @@
       "input": {"item": "resultId", "evidence?": "factId"},
       "output": {"variants": {"revise": {"reason": "text"}, "approve": {}}},
       "routes": [
-        {"when": ["out.kind", "eq", "revise"], "exit": {"return": "draft", "base": "in.item", "edit": ["summary", "confirm"], "reason": "out.reason"}},
-        {"default": {"end": "in.item"}}
+        {"when": ["out.kind", "eq", "approve"], "exit": {"end": "in.item"}},
+        {"default": {"return": "draft", "base": "in.item", "edit": ["summary", "confirm"], "reason": "out.reason"}}
       ]
     }
   },

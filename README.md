@@ -76,6 +76,8 @@ flowchart LR
 | “Check that the file qualifies before accepting it.” | Reference the registered check method in `checks` | The checker judges this candidate attempt before the kernel accepts it. |
 | “Continue once the receipt arrives.” / “Also send a reminder.” | Bind the authoritative source with `wait`. Subscribe to the committed event with `after` for the reminder. | A wait needs a source, subject and condition. The delivery receipt for a reminder records only the notification. |
 
+When completion requires approval, route `approve` explicitly to `end`. The review example uses `default` to return the draft with a required reason. [Review example](examples/en/review.task.json)
+
 The agent can generate role and field names, sequential links and default rule instructions from the activity goal. “A different person must acknowledge the handover” requires `"distinctRoles":[["writer","reviewer"]]`. Two role names alone can resolve to one principal. When “approved” could change the final deliverable, two people could be the named reviewer, or overwriting an original and submitting a copy have different effects, check the request and the authorized catalog. Ask a business question only if ambiguity remains. Present recognizable choices and resolve internal IDs on the user's behalf. If the host lacks a required capability, retain the draft and identify the affected route.
 
 **Prompt for an authoring agent**

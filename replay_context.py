@@ -4,7 +4,11 @@ Only runtime-issued local references resolve here. Production content authorizat
 cross-instance dispatch and external effects belong to the host acceptance cases.
 """
 
+from collections import defaultdict
 from dataclasses import dataclass, field
+
+ISSUE_EVIDENCE = "checkIssueEvidence@1"
+EVIDENCE_REQUIRED = "Supply evidence registered in this round for the exact issue version."
 
 
 def integer(value):
@@ -34,6 +38,81 @@ def port(expression, namespaces):
 def source_value(expression, start, inputs):
     namespace, name = expression.split(".")
     return (start if namespace == "start" else inputs).get(name)
+
+
+def required_issue_inputs(doc):
+    """Infer allowed entries for fixed input slots at publication and handoff."""
+    required = defaultdict(set)
+    forwarded = defaultdict(set)
+    for name, node in doc["activities"].items():
+        routes = node["routes"]
+        for route in routes:
+            rule = route.get("settle")
+            if rule and rule["from"].startswith("in."):
+                required[name, rule["from"][3:]].add(rule["entry"])
+        # Only a mandatory pass-through freezes the downstream requirement.
+        if len(routes) == 1:
+            edge = routes[0]["default"]
+            if "wait" in edge:
+                edge = doc["waits"][edge["wait"]]["resume"]
+            if "next" in edge:
+                for field, expr in edge.get("with", {}).items():
+                    if isinstance(expr, str) and expr.startswith("in."):
+                        forwarded[edge["next"], field].add((name, expr[3:]))
+
+    grants = doc["sharedContext"]["activities"]
+    pending = set(required)
+    while pending:
+        slot = pending.pop()
+        allowed = required[slot].intersection(grants.get(slot[0], {}).get("read", []))
+        for upstream in forwarded[slot]:
+            common = allowed & required.get(upstream, allowed)
+            if common != required.get(upstream):
+                required[upstream] = common
+                pending.add(upstream)
+    return dict(required)
+
+
+def validate_evidence_check(config, activity, node, check):
+    """Contract of the one synchronous method available to local 1.1 tasks."""
+    fields(check, ("id", "method", "mode", "with", "criterion"), ("id", "method", "mode", "with"))
+    if check["method"] != ISSUE_EVIDENCE or check["mode"] != "sync":
+        raise ValueError("Unsupported local check method or mode.")
+    args = check["with"]
+    keys = ("issue", "evidence", "entry")
+    fields(args, keys, keys)
+    fields(args["entry"], ("const",), ("const",))
+    entry = args["entry"]["const"]
+    grant = config["activities"].get(activity, {})
+    if (entry not in grant.get("register", []) or
+            config["entries"][entry]["kind"] != "evidence"):
+        raise ValueError("The check needs an evidence entry this activity can register.")
+    output = node["output"]
+    shapes = output["variants"].values() if "variants" in output else [output]
+    for key in ("issue", "evidence"):
+        _, name = port(args[key], ("out",))
+        if any(shape.get(name) != "ref" for shape in shapes):
+            raise ValueError(f"Check parameter {key!r} needs a required output ref in every variant.")
+    if args["issue"] == args["evidence"]:
+        raise ValueError("Use separate output fields for the issue and its evidence.")
+    for route in node["routes"]:
+        rule = route.get("settle")
+        if rule and (args["issue"] != rule.get("versionFrom", rule["from"]) or
+                     config["entries"][entry]["scope"] != config["entries"][rule["entry"]]["scope"]):
+            raise ValueError("Evidence must cover the selected issue version in the same scope.")
+
+
+def evidence_criterion(node, check):
+    args = check["with"]
+    issue, evidence, entry = args["issue"], args["evidence"], args["entry"]["const"]
+    criterion = (f"{evidence} must reference {entry} registered this round with {issue} in its basis. "
+                 f"Include {evidence} in the submission basis.")
+    anchors = {route.get("settle", {}).get("from", "") for route in node["routes"]}
+    if len(anchors) == 1 and (anchor := next(iter(anchors))).startswith("in."):
+        criterion += f" {issue} must identify the same issue as {anchor}."
+    if "criterion" in check:
+        criterion = check["criterion"] + " " + criterion
+    return {"id": check["id"], "method": check["method"], "criterion": criterion}
 
 
 def check_context_profile(doc):
@@ -118,6 +197,12 @@ def check_context_profile(doc):
                 _, field_name = port(settle["versionFrom"], ("out",))
                 if namespace != "in" or not shapes or any(shape.get(field_name) != "ref" for shape in shapes):
                     raise ValueError("settlement version requires an input anchor and a mandatory output ref")
+        ids = set()
+        for check in node.get("checks", []):
+            validate_evidence_check(config, activity, node, check)
+            if check["id"] in ids:
+                raise ValueError("Check IDs must be unique within an activity.")
+            ids.add(check["id"])
 
 
 def selects_variant(routes, index, kind):
@@ -334,13 +419,15 @@ class SharedContext:
         self.joined.update(chain)
         return "registered", self.record(scope, entry, key, value, basis, source)
 
-    def settlement(self, rule, activity, inputs, candidate, source, material_refs):
+    def settlement(self, rule, activity, inputs, candidate, source, material_refs, rejected_fields):
         namespace, field_name = rule["from"].split(".")
         anchor = candidate[namespace].get(field_name)
         if not self.can_use(anchor, activity, inputs):
             return "NOT_VISIBLE", None
         item = self.resolve(anchor)
         if item.entry != rule["entry"]:
+            if namespace == "out":
+                rejected_fields.add(field_name)
             return "rejected", None
         mapped = any(ref["id"] == item.id for ref in material_refs)
         issued = any(version["source"] == source for version in item.history)
@@ -348,14 +435,25 @@ class SharedContext:
             return "NOT_VISIBLE", None
         ref = anchor
         if "versionFrom" in rule:
-            ref = candidate["out"][rule["versionFrom"].split(".")[1]]
+            version_field = rule["versionFrom"].split(".")[1]
+            ref = candidate["out"][version_field]
             if ref["id"] != item.id:
+                rejected_fields.add(version_field)
                 return "rejected", None
         if item.history[-1]["state"] == "closed":
             return "CLOSED_ISSUE", None
         if ref != item.ref:
             return "VERSION_CONFLICT", None
         return None, item
+
+    def verifies_issue(self, entry, evidence_ref, issue_ref, source):
+        # Both refs have already passed the candidate's authorization checks.
+        evidence = self.resolve(evidence_ref)
+        issue = self.resolve(issue_ref)
+        revision = evidence.history[int(evidence_ref["version"]) - 1]
+        return (evidence.entry == entry and self.entries[issue.entry]["kind"] == "issue"
+                and evidence.scope == issue.scope and revision["source"] == source
+                and issue_ref in revision["basis"])
 
     def close(self, item, result_id):
         item.history.append({**item.history[-1], "state": "closed", "settledBy": result_id})

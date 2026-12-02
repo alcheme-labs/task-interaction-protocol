@@ -11,6 +11,7 @@ from pathlib import Path
 import sqlite3
 import sys
 
+from replay_context import ISSUE_EVIDENCE, required_issue_inputs, validate_evidence_check
 
 SCHEMA = Path(__file__).with_name("definition.schema.json")
 SCHEMAS = {"1.0": SCHEMA, "1.1": SCHEMA.parent / "versions" / "1.1" / SCHEMA.name}
@@ -176,6 +177,7 @@ class Definition:
         self.used_waits = set()
         self.ends = set()
         self.formal_uses = []
+        self.settlements = {}
 
     def next(self, source, target, mapping, scope, path):
         if target not in self.activities:
@@ -188,7 +190,7 @@ class Definition:
             if name not in inputs:
                 invalid(path + ("with", name), f"Unknown input {name!r} for {target!r}.")
             require_value(scope, expr, inputs[name], path + ("with", name))
-        self.links.append((source, target, mapping))
+        self.links.append((source, target, mapping, path))
         if source is not None:
             self.graph[source].add(target)
 
@@ -240,6 +242,12 @@ class Definition:
             kinds = {variant.get(name) for variant in variants}
             if name == "kind" or None in kinds or len(kinds) != 1:
                 invalid(path + ("edit",), f"Editable field {name!r} must have one type in all target outputs.")
+        for check in self.activities[target].get("checks", []):
+            evidence = check.get("with", {}).get("evidence")
+            if (check["method"] == ISSUE_EVIDENCE and isinstance(evidence, str)
+                    and evidence.startswith("out.") and evidence[4:] not in route["edit"]):
+                invalid(path + ("edit",), f"The new round requires fresh evidence in {evidence!r}.",
+                        f"Include {evidence[4:]!r} in the editable fields.")
         self.formal_uses.append((source, base, target, path + ("base",)))
 
     def activity(self, name, activity):
@@ -248,9 +256,8 @@ class Definition:
             invalid(path + ("assignee",), f"Undeclared role {activity['assignee']!r}.")
         if activity["execution"]["kind"] != "rule":
             unsupported(path + ("execution",), "Local registration supports rule execution only.")
-        for key in ("checks", "resourceUses"):
-            if activity.get(key):
-                unsupported(path + (key,), f"No verified local provider is available for {key}.")
+        if activity.get("resourceUses"):
+            unsupported(path + ("resourceUses",), "No verified local provider is available for resourceUses.")
         routes = activity["routes"]
         if [i for i, route in enumerate(routes) if "default" in route] != [len(routes) - 1]:
             invalid(path + ("routes",), "Exactly one default route is required and must be last.",
@@ -289,6 +296,19 @@ class Definition:
         for i in range(len(routes)):
             if i not in used_routes:
                 invalid(path + ("routes", i), "No possible local output can reach this route.")
+        ids = set()
+        for i, check in enumerate(activity.get("checks", [])):
+            location = path + ("checks", i)
+            if (self.context is None or check["method"] != ISSUE_EVIDENCE or check["mode"] != "sync"
+                    or "provesUse" in check):
+                unsupported(location, "No verified local provider is available for this check.")
+            if check["id"] in ids:
+                invalid(location + ("id",), "Check IDs must be unique within an activity.")
+            ids.add(check["id"])
+            try:
+                validate_evidence_check(self.context, name, activity, check)
+            except ValueError as error:
+                invalid(location + ("with",), str(error))
 
     def verify_formal_results(self):
         origins = defaultdict(set)
@@ -305,7 +325,7 @@ class Definition:
         changed = True
         while changed:
             changed = False
-            for source, target, mapping in self.links:
+            for source, target, mapping, _ in self.links:
                 for name, expr in mapping.items():
                     if self.inputs[target][name].kind == "resultId":
                         known = origins[target, name]
@@ -382,11 +402,144 @@ class Definition:
             require_value(scope, rule["versionFrom"], Port("ref"), path + ("versionFrom",))
         if rule["at"] == "resume":
             unsupported(path + ("at",), "Local fixtures do not support sharedContext.externalSettlement.")
-        if entry not in grant.get("register", []) and not any(
-            port.kind in ("ref", *ID_TYPES) for port in self.inputs[name].values()
-        ):
-            invalid(path + ("from",), "This activity has no input that can carry the issue and no grant to register it.",
-                    "Map the issue or a result or fact containing it into this work, or grant registration for this entry.")
+        self.settlements[path] = (name, rule)
+
+    def verify_issue_sources(self):
+        entries = self.context["entries"]
+        grants = self.context["activities"]
+        required = required_issue_inputs(self.document)
+        for (activity, field), allowed in required.items():
+            if not allowed:
+                invalid(("activities", activity, "input", field),
+                        "No issue entry can satisfy the required handoffs of this input.",
+                        "Check read grants along the route or use separate inputs for different issues.")
+
+        # Scope names approximate actual subjects. Any registration, including
+        # evidence, can open its whole chain if all missing grants are present.
+        chains = {"$root": set()}
+        for scope in {entry["scope"] for entry in entries.values()}:
+            chain = set()
+            current = scope
+            while current not in chains:
+                chain.add(current)
+                current = self.context["scopes"][current]["parent"]
+            chains[scope] = chain | chains[current]
+
+        edges = defaultdict(list)
+        for source, target, mapping, path in self.links:
+            if source is not None:
+                edges[source].append((target, mapping, path))
+        for source, _, target, path in self.formal_uses:
+            if target is not None:
+                # A return carries shared state forward but restores original inputs.
+                edges[source].append((target, {}, path))
+
+        start = self.document["start"]["activity"]
+        opened = defaultdict(set)
+        available = defaultdict(set)
+        assigned = defaultdict(set)
+        available[start].update(key for key, spec in entries.items()
+                                if spec["kind"] == "issue" and "initial" in spec)
+        reached = {start}
+        pending = {start}
+        blocked = {}
+        while pending:
+            name = pending.pop()
+            grant = grants.get(name, {})
+            can_open = opened[name] | set(grant.get("open", []))
+            for key in grant.get("register", []):
+                chain = chains[entries[key]["scope"]]
+                if chain <= can_open:
+                    opened[name].update(chain)
+                    if entries[key]["kind"] == "issue":
+                        available[name].add(key)
+            visible = available[name].intersection(grant.get("read", []))
+            for target, mapping, path in edges[name]:
+                incoming = {}
+                for field, expr in mapping.items():
+                    # Local facts have no references. Formal results can carry
+                    # issue references in their declared output fields.
+                    if self.inputs[target][field].kind not in ("ref", "resultId"):
+                        continue
+                    if expr == "result":
+                        output = self.activities[name]["output"]
+                        variants = output["variants"].values() if "variants" in output else [output]
+                        if not any("ref" in variant.values() for variant in variants):
+                            continue
+                    possible = assigned[name, expr[3:]] if expr.startswith("in.") else visible
+                    possible = possible.intersection(grants.get(target, {}).get("read", []))
+                    allowed = required.get((target, field))
+                    if allowed:
+                        possible = possible & allowed
+                        if not possible:
+                            blocked[name, path] = (path + ("with", field), allowed, target)
+                            break
+                    incoming[field] = possible
+                else:
+                    # Revisit as possibilities grow. An impossible handoff must
+                    # not unlock a downstream registrar that would justify itself.
+                    blocked.pop((name, path), None)
+                    changed = target not in reached
+                    reached.add(target)
+                    transfers = [(opened[target], opened[name]), (available[target], available[name])]
+                    transfers.extend((assigned[target, field], values) for field, values in incoming.items())
+                    for known, values in transfers:
+                        if not values <= known:
+                            known.update(values)
+                            changed = True
+                    if changed:
+                        pending.add(target)
+
+        fix = ("Map a readable issue seeded at launch or registered before this handoff. "
+               "Check register and open grants for the scope and its ancestors.")
+        if blocked:
+            source, edge = min(blocked)
+            path, allowed, target = blocked[source, edge]
+            issues = ", ".join(f"{key!r} (scope {entries[key]['scope']!r})" for key in sorted(allowed))
+            invalid(path, f"Handoff from {source!r} to {target!r} has no possible source for {issues}.", fix)
+        for path, (name, rule) in self.settlements.items():
+            expr = rule["from"]
+            if expr.startswith("in."):
+                possible = assigned[name, expr[3:]]
+            else:
+                # Visibility alone does not assign an issue to this round.
+                possible = available[name].intersection(grants[name].get("register", []))
+                for field in self.inputs[name]:
+                    possible.update(assigned[name, field])
+            if rule["entry"] not in possible:
+                invalid(path + ("from",), f"No possible source for issue {rule['entry']!r} at {name!r}.", fix)
+
+    def verify_evidence_handoffs(self):
+        pending = []
+        for name, activity in self.activities.items():
+            for check in activity.get("checks", []):
+                if check["method"] == ISSUE_EVIDENCE:
+                    args = check["with"]
+                    for expr in (args["evidence"], "result"):
+                        pending.append((name, expr, args["entry"]["const"]))
+        if not pending:
+            return
+        edges = defaultdict(list)
+        for source, target, mapping, path in self.links:
+            for field, expr in mapping.items():
+                port = self.inputs[target][field]
+                if not port.optional and port.kind in ("ref", "resultId"):
+                    edges[source, expr].append((target, field, path))
+
+        seen = set()
+        while pending:
+            source, expr, entry = pending.pop()
+            if (source, expr, entry) in seen:
+                continue
+            seen.add((source, expr, entry))
+            for target, field, path in edges[source, expr]:
+                if entry not in self.context["activities"].get(target, {}).get("read", []):
+                    invalid(path + ("with", field),
+                            f"Activity {target!r} cannot read required evidence {entry!r} carried by {expr!r}.",
+                            "Map an input the recipient can read or authorize the evidence for this activity.")
+                # Only a sole exit forces this frozen input down the next handoff.
+                if len(self.activities[target]["routes"]) == 1:
+                    pending.append((target, f"in.{field}", entry))
 
     def verify_shared_context(self):
         scopes = self.context["scopes"]
@@ -463,6 +616,9 @@ class Definition:
             self.activity(name, activity)
         self.verify_graph(start["activity"])
         self.verify_formal_results()
+        if self.settlements:
+            self.verify_issue_sources()
+        self.verify_evidence_handoffs()
 
 
 def selected_branches(error, definitions):
@@ -639,8 +795,15 @@ def describe(version="1.0"):
         "readResult": "Use document from the read response to recover the exact definition object.",
     }
     if version == "1.1":
-        result["capabilities"].append("sharedContext")
+        result["capabilities"].extend(["sharedContext", "check.sync"])
         profile = result["profile"]
+        profile["unavailable"].remove("checks")
+        profile["unavailable"].append("other check methods and modes")
+        profile["checks"] = {ISSUE_EVIDENCE: {
+            "mode": "sync", "with": {"issue": "out.<ref>", "evidence": "out.<ref>", "entry": {"const": "<entry>"}},
+            "rule": "Register evidence in this round and scope with the exact issue version in its basis. "
+                    "Include the evidence ref in the submission basis.",
+        }}
         profile["portTypes"]["activityContextReferences"] = ["ref"]
         profile["sharedContext"] = {
             "scope": "One task instance with a root and named child scopes bound to required text subjects.",

@@ -65,8 +65,26 @@ class PublishedReplayTests(unittest.TestCase):
                            ["accepted", "INVALID_FACT", "resumed", "work", "accepted", "progress"],
                            final=draft["output"])
 
-    def handoff_example(self):
+    def test_optional_constructor_port_delivers_result_material(self):
+        task, start, event = self.handoff_example()
+        task["activities"]["resolve"]["input"]["constructor?"] = "resultId"
+        for route in task["activities"]["inspect"]["routes"]:
+            (route.get("exit") or route["default"])["with"]["constructor"] = "result"
+        submit = event["corrected-handoff"]
+        read = {"op": "getWork", "actor": "P2", "key": "read-result", "expectWork": {
+            "input": {"item": submit["output"]["issue"], "constructor": "R1"},
+            "materials": {"results": {"R1": submit["output"]}, "facts": {}, "resources": []},
+        }}
+        self.check_variant(task, start, [event["release-issue"], submit, read],
+                           ["OPEN:inspect:1"] * 2 + ["OPEN:resolve:1"] * 2,
+                           ["registered", "accepted", "work"])
+
+    def handoff_example(self, *, evidence_check=True):
         task = json.loads((EXAMPLE / "shared-context.task.json").read_text(encoding="utf-8"))
+        if not evidence_check:
+            resolve = task["activities"]["resolve"]
+            resolve.pop("checks")
+            resolve["output"].pop("evidence")
         cases = json.loads((EXAMPLE / "conformance.json").read_text(encoding="utf-8"))["cases"]
         case = next(row for row in cases if row["name"] == "reject-unreadable-handoff-and-correct")
         return task, case["start"], {event["key"]: event for event in case["events"]}
@@ -182,6 +200,83 @@ class PublishedReplayTests(unittest.TestCase):
                                   "work", "FORBIDDEN", "accepted", "work", "accepted"],
            final=final)
 
+    def test_evidence_is_enforced_even_without_instructions_and_after_renaming(self):
+        task, start, e = self.handoff_example()
+        resolve = task["activities"]["resolve"]
+        resolve["goal"] = "Review."
+        resolve["output"]["proof"] = resolve["output"].pop("evidence")
+        check = resolve["checks"][0]
+        check["with"]["evidence"] = "out.proof"
+        issue = e["corrected-handoff"]["output"]["issue"]
+        events = [e["release-issue"], e["corrected-handoff"]]
+        states = ["OPEN:inspect:1", "OPEN:inspect:1", "OPEN:resolve:1"]
+        outcomes = ["registered", "accepted"]
+
+        def step(op, key, outcome, **fields):
+            events.append(dict(op=op, key=key, actor="P2", **fields))
+            outcomes.append(outcome)
+            states.append("OPEN:deliver:1" if outcome == "accepted" else "OPEN:resolve:1")
+
+        step("getWork", "hints", "work", expectWork={"checks": [{
+            "id": check["id"], "method": check["method"],
+            "criterion": "out.proof must reference verification registered this round with out.settledItem in its basis. "
+                         "Include out.proof in the submission basis. out.settledItem must identify the same issue as in.item.",
+        }]})
+        output = {"conclusion": "Checked.", "settledItem": issue}
+        step("submit", "missing", "rejected", output=output)
+        step("getWork", "receipt", "work", requestId="missing", expectWork={"receipt": {
+            "requestId": "missing", "attemptId": "A2", "outcome": {
+                "kind": "rejected", "paths": ["/output/proof"],
+                "reason": "Supply evidence registered in this round for the exact issue version.",
+            },
+        }})
+        step("submit", "issue-as-proof", "rejected", output=dict(output, proof=issue), basis=[issue])
+
+        def register(key, basis):
+            step("registerContext", key, "registered", entry="verification", businessKey="check",
+                 value="Observed 12.", basis=basis, **{"as": key})
+            return {"$context": key}
+
+        unlinked = register("unlinked", [])
+        step("submit", "unlinked-proof", "rejected", output=dict(output, proof=unlinked), basis=[unlinked])
+        old = register("old", [issue])
+        step("registerContext", "update", "registered", entry="dispute", businessKey="day-69",
+             value="Revised reading.", **{"as": "updated"})
+        output = dict(output, settledItem={"$context": "updated"})
+        step("submit", "old-proof", "rejected", output=dict(output, proof=old), basis=[old])
+        proof = register("checked", [output["settledItem"]])
+        output["proof"] = proof
+        step("submit", "wrong-basis", "rejected", output=output, basis=[old])
+        step("getWork", "basis-receipt", "work", requestId="wrong-basis", expectWork={"receipt": {
+            "requestId": "wrong-basis", "attemptId": "A6", "outcome": {
+                "kind": "rejected", "paths": ["/basis"],
+                "reason": "Include the submitted evidence reference in basis.",
+            },
+        }})
+        step("submit", "valid", "accepted", output=output, basis=[proof])
+        self.check_variant(task, start, events, states, outcomes)
+
+    def test_a_second_round_requires_fresh_verification_even_for_the_same_issue_version(self):
+        task, start, e = self.handoff_example()
+        task["activities"]["resolve"]["routes"].insert(0, {
+            "when": ["out.conclusion", "eq", "repeat"],
+            "exit": {"next": "resolve", "with": {"item": "in.item"}},
+        })
+        issue = e["corrected-handoff"]["output"]["issue"]
+        first = {"$context": "first"}
+        second = {"$context": "second"}
+        register = {"op": "registerContext", "key": "verify", "actor": "P2", "entry": "verification",
+                    "businessKey": "reading", "value": "Observed 12.", "basis": [issue], "as": "first"}
+        submit = {"op": "submit", "actor": "P2", "key": "repeat", "basis": [first],
+                  "output": {"conclusion": "repeat", "settledItem": issue, "evidence": first}}
+        reused = dict(submit, key="reuse", output=dict(submit["output"], conclusion="Checked."))
+        fresh = dict(reused, key="finish", basis=[second], output=dict(reused["output"], evidence=second))
+        self.check_variant(task, start,
+            [e["release-issue"], e["corrected-handoff"], register, submit, reused,
+             {**register, "key": "recheck", "as": "second"}, fresh],
+            ["OPEN:inspect:1"] * 2 + ["OPEN:resolve:1"] * 2 + ["OPEN:resolve:2"] * 3 + ["OPEN:deliver:1"],
+            ["registered", "accepted", "registered", "accepted", "rejected", "registered", "accepted"])
+
     def check_variant(self, task, start, events, states, outcomes, *, final=None):
         case = {"name": self.id(), "start": start, "events": events,
                 "expect": states, "outcomes": outcomes, "final": final}
@@ -190,6 +285,53 @@ class PublishedReplayTests(unittest.TestCase):
             definition.write_text(json.dumps(task), encoding="utf-8")
             vectors.write_text(json.dumps({"cases": [case]}), encoding="utf-8")
             self.check_replays(definition, vectors)
+
+    def test_mandatory_relay_rejects_wrong_issue_while_sender_can_still_correct_it(self):
+        task, start, e = self.handoff_example()
+        task["activities"]["inspect"]["routes"][-1]["default"] = {
+            "next": "relay", "with": {"original": "out.issue"},
+        }
+        relay = task["activities"]["relay"] = {
+            "assignee": "checker", "goal": "Forward the assigned reference.",
+            "execution": {"kind": "rule"}, "input": {"original": "ref"}, "output": {},
+            "routes": [{"default": {"next": "resolve", "with": {"item": "in.original"}}}],
+        }
+        task["sharedContext"]["activities"]["relay"] = {"read": ["brief", "dispute"]}
+        # The seeded brief is readable at both ends, but it isn't an issue.
+        wrong = {"op": "submit", "actor": "P1", "key": "wrong",
+                 "output": {"kind": "report", "issue": {"id": "C1", "version": 1}}}
+        receipt = {"op": "getWork", "actor": "P1", "key": "correct", "requestId": "wrong",
+                   "expectWork": {"receipt": {"requestId": "wrong", "attemptId": "A1", "outcome": {
+                       "kind": "rejected", "reason": "Supply references permitted for this handoff.",
+                       "paths": ["/output/issue"],
+                   }}}}
+        forward = {"op": "submit", "actor": "P2", "key": "forward", "output": {}}
+        read = {"op": "getWork", "actor": "P2", "key": "read",
+                "expectWork": {"input": {"item": e["corrected-handoff"]["output"]["issue"]}}}
+        events = [wrong, receipt, e["release-issue"], e["corrected-handoff"], forward, read]
+        states = ["OPEN:inspect:1"] * 4 + ["OPEN:relay:1", "OPEN:resolve:1", "OPEN:resolve:1"]
+        outcomes = ["rejected", "work", "registered", "accepted", "accepted", "work"]
+        self.check_variant(task, start, events, states, outcomes)
+
+        # Waiting does not change the fixed input in the continuation.
+        task["sources"] = ["confirmation"]
+        start["sources"] = {"confirmation": "provider"}
+        target = relay["routes"][0]["default"]
+        task["waits"] = {"ready": {
+            "mode": "observe", "source": "confirmation", "semantics": "state", "subject": "start.figure",
+            "fact": {"ready": "bool"}, "when": ["fact.ready", "eq", True], "resume": target,
+        }}
+        relay["routes"][0]["default"] = {"wait": "ready"}
+        signal = {"op": "signal", "key": "ready", "source": "provider", "subject": start["input"]["figure"],
+                  "version": 1, "fact": {"ready": True}}
+        self.check_variant(task, start, events[:-1] + [signal, read],
+                           states[:-2] + ["WAIT:ready"] + states[-2:], outcomes[:-1] + ["resumed", "work"])
+
+        # A different exit can legitimately use ordinary evidence.
+        relay["output"] = {"done": "bool"}
+        relay["routes"].insert(0, {"when": ["out.done", "eq", True], "exit": {"end": "result"}})
+        self.check_variant(task, start, [wrong, dict(forward, output={"done": True})],
+                           ["OPEN:inspect:1", "OPEN:relay:1", "DONE"], ["accepted", "accepted"], final={"done": True})
 
     def test_required_result_cannot_carry_a_private_reference(self):
         task, start, event = self.handoff_example()
@@ -204,11 +346,20 @@ class PublishedReplayTests(unittest.TestCase):
             "kind": "withNote", "issue": issue, "note": {"$context": "note"}
         }}
         read = {"op": "getWork", "actor": "P2", "key": "receive-bundle",
-                "expectWork": {"input": {"item": issue, "bundle": "R1"}}}
+                "expectWork": {"goal": task["activities"]["resolve"]["goal"],
+                               "input": {"item": issue, "bundle": "R1"}}}
+        lookup = {"op": "getWork", "actor": "P1", "key": "read-rejection", "requestId": wrapped["key"],
+                  "expectWork": {"receipt": {"requestId": wrapped["key"], "attemptId": "A1", "outcome": {
+                      "kind": "rejected", "reason": "Supply references permitted for this handoff.",
+                      "paths": ["/output/note"],
+                  }}}}
+        before = event["no-successor-opened"]
+        before["requestId"] = wrapped["key"]
+        before["expectWork"].update(goal=None, receipt=None)
         self.check_variant(task, start,
-            [event["private-reading"], event["release-issue"], wrapped, wrapped, event["no-successor-opened"], public, read],
-            ["OPEN:inspect:1"] * 6 + ["OPEN:resolve:1"] * 2,
-            ["registered", "registered", "rejected", "rejected", "progress", "accepted", "work"])
+            [event["private-reading"], event["release-issue"], wrapped, wrapped, lookup, before, public, read, lookup],
+            ["OPEN:inspect:1"] * 7 + ["OPEN:resolve:1"] * 3,
+            ["registered", "registered", "rejected", "rejected", "work", "progress", "accepted", "work", "progress"])
 
     def test_matched_observation_preserves_wait_if_successor_cannot_read_input(self):
         task, start, event = self.handoff_example()
@@ -228,7 +379,7 @@ class PublishedReplayTests(unittest.TestCase):
             ["registered", "accepted", "not_matched(invalidated)", "not_matched(invalidated)", "progress"])
 
     def test_mapped_result_pins_and_assigns_a_nested_issue(self):
-        task, start, event = self.handoff_example()
+        task, start, event = self.handoff_example(evidence_check=False)
         inspect = task["activities"]["inspect"]
         resolve = task["activities"]["resolve"]
         for route in inspect["routes"]:
@@ -268,7 +419,7 @@ class PublishedReplayTests(unittest.TestCase):
                            ["registered", "registered", "registered", "accepted", "work", "NOT_VISIBLE", "accepted", "work"])
 
     def test_inherited_required_failure_wins_in_either_port_order(self):
-        task, start, event = self.handoff_example()
+        task, start, event = self.handoff_example(evidence_check=False)
         inspect, resolve, deliver = (task["activities"][name] for name in ("inspect", "resolve", "deliver"))
         for fields in inspect["output"]["variants"].values():
             fields["carried"] = "ref"
@@ -310,22 +461,30 @@ class PublishedReplayTests(unittest.TestCase):
         routes = task["activities"]["resolve"]["routes"]
         routes.insert(0, {"when": ["out.conclusion", "eq", "Needs another check."], "exit": routes[0]["default"]})
         issue = event["corrected-handoff"]["output"]["issue"]
+        evidence = {"$context": "verified"}
+        record_evidence = {"op": "registerContext", "actor": "P2", "key": "verify-issue", "entry": "verification",
+                           "businessKey": "day-69", "value": "Checked the figure.", "basis": [issue], "as": "verified"}
         for conclusion, state, version in (("Needs another check.", "open", 1), ("Checked.", "closed", 2)):
             with self.subTest(conclusion=conclusion):
                 submit = {"op": "submit", "actor": "P2", "key": "resolve-result",
-                          "output": {"conclusion": conclusion, "settledItem": issue}}
+                          "output": {"conclusion": conclusion, "settledItem": issue, "evidence": evidence},
+                          "basis": [evidence]}
                 settled_by = {"instanceId": "I1", "resultId": "R2"} if state == "closed" else None
                 read = {"op": "getWork", "actor": "P3", "key": "read-settlement-result", "expectWork": {
                     "input": {"item": issue, "decision": "R2"},
-                    "items": [{"entry": "dispute", "ref": {**issue, "version": version}, "state": state,
-                               "settledBy": settled_by}],
+                    "items": [
+                        {"entry": "dispute", "ref": {**issue, "version": version}, "state": state,
+                         "settledBy": settled_by},
+                        {"entry": "verification", "ref": evidence, "basis": [issue]},
+                    ],
                 }}
-                self.check_variant(task, start, [event["release-issue"], event["corrected-handoff"], submit, read],
-                                   ["OPEN:inspect:1"] * 2 + ["OPEN:resolve:1"] + ["OPEN:deliver:1"] * 2,
-                                   ["registered", "accepted", "accepted", "work"])
+                self.check_variant(task, start,
+                                   [event["release-issue"], event["corrected-handoff"], record_evidence, submit, read],
+                                   ["OPEN:inspect:1"] * 2 + ["OPEN:resolve:1"] * 2 + ["OPEN:deliver:1"] * 2,
+                                   ["registered", "accepted", "registered", "accepted", "work"])
 
     def test_settlement_link_requires_readable_result_in_work_view(self):
-        task, start, event = self.handoff_example()
+        task, start, event = self.handoff_example(evidence_check=False)
         deliver = task["activities"]["deliver"]
         deliver["assignee"] = "checker"
         deliver["input"].pop("decision")
@@ -440,6 +599,12 @@ class PublishedReplayTests(unittest.TestCase):
         submit("B", "forward-final-draft", {"kind": "forward"}, "OPEN:approve:2")
         approved = {"kind": "accept", "checked": third, "summary": "Verified after both corrections."}
         submit("C", "close-other-issue", {**approved, "checked": other}, outcome="rejected")
+        step("getWork", "C", "read-wrong-issue", "work", requestId="close-other-issue", expectWork={
+            "receipt": {"requestId": "close-other-issue", "attemptId": "A10", "outcome": {
+                "kind": "rejected", "reason": "Check the issue required by the selected settlement rule.",
+                "paths": ["/output/checked"],
+            }},
+        })
         submit("C", "accept-assigned-issue", approved, "OPEN:deliver:1")
         submit("C", "accept-assigned-issue", approved, "OPEN:deliver:1")
         step("getWork", "C", "verify-closure", "work", expectWork={

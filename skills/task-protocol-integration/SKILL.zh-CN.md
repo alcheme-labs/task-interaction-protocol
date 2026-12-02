@@ -22,7 +22,7 @@
 
 ## 接通协议操作
 
-1. 每份独立提交的成果或决定对应一个活动，填写一个责任角色和一个子目标。明确映射输入、输出、检查和出口。用户要求由不同的人负责时声明 `distinctRoles`，启动时核对别名背后的实际主体。候选判定用检查，等待受信来源的事实用等待，通知用 `after`。同时校验定义和目标宿主的实际能力。缺少能力时指出受影响的路径并保留原要求。[1.0 复核定义样例](../../review.task.json) · [1.0 定义 Schema](../../definition.schema.json) · [1.1 草案定义 Schema](../../versions/1.1/definition.schema.json)
+1. 每份独立提交的成果或决定对应一个活动，填写一个责任角色和一个子目标。明确映射输入、输出、检查和出口。任务须获复核通过才完成时，用明确的通过分支走 `end`，用 `default` 附理由退回。用户要求由不同的人负责时声明 `distinctRoles`，启动时核对别名背后的实际主体。候选判定用检查，等待受信来源的事实用等待，通知用 `after`。同时校验定义和目标宿主的实际能力。缺少能力时指出受影响的路径并保留原要求。[1.0 复核定义样例](../../review.task.json) · [1.0 定义 Schema](../../definition.schema.json) · [1.1 草案定义 Schema](../../versions/1.1/definition.schema.json)
 2. 分清登记与派发。`validateDefinition` 通过后，获登记授权的 `publishDefinition` 使用预期基线和稳定请求号。用 `readDefinition` 按回执中的精确修订读回并核对完整正文。只要求登记时，到读回即完成。启动需要已要求且获授权的分配、固定修订、角色绑定和输入。用实际绑定的首位执行者身份读取 `getWork`。外部来源身份从宿主受信配置和认证中绑定。[启动与绑定](../../docs/任务系统协议与运行边界_详细设计.md#activation)
 3. 沿用协议消息封套，包含 `protocolVersion`、`op`，以及 `params`、`result`、`error` 中的一项。调用 `submitResult` 时携带当前的 `workId`、`round`、`expectedViewSeq`、`requestId` 和声明过的输出。调用者身份从认证上下文取得。遵循 `allowedActions`、输入可选性及本主体实际能读的资料版本。收到 `pending` 表示原尝试已经持久接管，内核继续处理。拒绝可在原轮补正。退回则根据指定成果与可改范围开新轮。[1.0 消息](../../messages.schema.json) · [1.1 草案消息](../../versions/1.1/messages.schema.json) · [待办与资料](../../docs/任务系统协议与运行边界_详细设计.md#work-view)
 4. 在服务边界，`accept` 原子提交正式成果、交接、唯一后继与回执。匹配的 `signal` 触发 `resume`，以同样的事务保证消费指定等待并安装一个后继。按等待类型核验来源、对象、关联请求及版本或游标。来源只读自己的回执。响应不明时，在当前授权下，用**原键和原载荷**查回或重投。外部写入结果未明时，按提供方的原请求号核实。终态可读回最终交付 `finalResultId` 和结束决定 `decisionResultId`。[交接事务](../../docs/任务系统协议与运行边界_详细设计.md#transitions) · [等待与恢复](../../docs/任务系统协议与运行边界_详细设计.md#external)

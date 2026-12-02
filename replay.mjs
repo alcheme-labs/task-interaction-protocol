@@ -8,6 +8,8 @@ const object = value => value !== null && typeof value === 'object' && !Array.is
 const text = value => typeof value === 'string' && value.trim().length > 0;
 const own = (value, key) => object(value) && Object.hasOwn(value, key);
 const types = new Set(['text', 'bool', 'resultId', 'factId']);
+const issueEvidenceMethod = 'checkIssueEvidence@1';
+const outputBinding = /^out\.[A-Za-z_\u3400-\u9fff][A-Za-z0-9_\u3400-\u9fff-]*$/;
 
 function requireThat(condition, message) {
   if (!condition) throw new Error(message);
@@ -26,6 +28,39 @@ function inspectFields(schema, contextRefs = false) {
 function inspectWhen(test) {
   requireThat(Array.isArray(test) && test.length === 3 && text(test[0]) && test[1] === 'eq',
     'expected [field, eq, value]');
+}
+
+function inspectEvidenceChecks(definition, name, activity, outputs) {
+  const checks = own(activity, 'checks') ? activity.checks : [];
+  requireThat(Array.isArray(checks), 'invalid activity checks');
+  if (!checks.length) return;
+  requireThat(definition.protocolVersion === '1.1' && definition.sharedContext,
+    'issue evidence checks require protocol 1.1 sharedContext');
+  const {entries, activities} = definition.sharedContext;
+  const grant = activities[name];
+  const ids = new Set();
+  for (const check of checks) {
+    requireThat(object(check) && text(check.id) && !ids.has(check.id) &&
+      check.method === issueEvidenceMethod && check.mode === 'sync' &&
+      (!own(check, 'criterion') || text(check.criterion)) &&
+      Object.keys(check).every(key => ['id', 'method', 'mode', 'with', 'criterion'].includes(key)),
+      'unsupported or invalid issue evidence check');
+    ids.add(check.id);
+    const args = check.with;
+    requireThat(object(args) && Object.keys(args).length === 3 &&
+      typeof args.evidence === 'string' && outputBinding.test(args.evidence) &&
+      typeof args.issue === 'string' && outputBinding.test(args.issue) && args.evidence !== args.issue &&
+      recordLiteral(args.entry) && typeof args.entry.const === 'string', 'invalid issue evidence check bindings');
+    const entry = args.entry.const;
+    requireThat(own(entries, entry) && entries[entry].kind === 'evidence' &&
+      grant?.read?.includes(entry) && grant?.register?.includes(entry), 'issue evidence check requires a registered evidence entry');
+    requireThat(outputs.every(output => output[args.evidence.slice(4)] === 'ref' && output[args.issue.slice(4)] === 'ref'),
+      'issue evidence check requires distinct mandatory output refs');
+    requireThat(activity.routes.every(({settle}) => !settle || (settle.versionFrom ?? settle.from) === args.issue),
+      'issue evidence check must use the same issue version as settlement');
+    requireThat(activity.routes.every(({settle}) => !settle || entries[settle.entry].scope === entries[entry].scope),
+      'issue evidence and settlement must use the same scope');
+  }
 }
 
 function inspectDefinition(d) {
@@ -77,15 +112,13 @@ function inspectDefinition(d) {
     requireThat(text(a.goal) && d.roles.includes(a.assignee) && a.execution?.kind === 'rule' &&
       !own(a.execution, 'executeWith') && (!own(a.execution, 'instructions') || text(a.execution.instructions)),
       'unsupported or invalid activity ' + name);
-    requireThat((a.checks ?? []).length === 0 && (a.resourceUses ?? []).length === 0,
-      'method checks and resource registration require another profile');
+    requireThat((a.resourceUses ?? []).length === 0, 'resource registration requires another profile');
     inspectFields(a.input, contextRefs);
     if (own(a.output, 'variants')) {
       requireThat(object(a.output.variants) && Object.keys(a.output.variants).length, 'empty output variants');
-      Object.values(a.output.variants).forEach(fields => inspectFields(fields, contextRefs));
-    } else {
-      inspectFields(a.output, contextRefs);
     }
+    const outputs = own(a.output, 'variants') ? Object.values(a.output.variants) : [a.output];
+    outputs.forEach(fields => inspectFields(fields, contextRefs));
     requireThat(Array.isArray(a.routes) && a.routes.length, 'missing routes for ' + name);
     a.routes.forEach((route, i) => {
       requireThat(!own(route, 'settle') || contextRefs, 'settlement requires sharedContext in protocol 1.1');
@@ -98,6 +131,7 @@ function inspectDefinition(d) {
         inspectExit(route.exit);
       }
     });
+    inspectEvidenceChecks(d, name, a, outputs);
   }
   for (const [name, w] of Object.entries(waits)) {
     requireThat(w.mode === 'observe' && w.semantics === 'state' && d.sources?.includes(w.source) &&
@@ -134,6 +168,12 @@ function matches(test, context) {
   return value !== undefined && equal(value, recordLiteral(test[2]) ? test[2].const : test[2]);
 }
 
+function fieldType(schema, field) {
+  if (own(schema, field)) return schema[field];
+  const optional = field + '?';
+  return own(schema, optional) ? schema[optional] : undefined;
+}
+
 function validFields(schema, values, instance) {
   if (!object(values)) return false;
   const declared = new Set();
@@ -160,6 +200,17 @@ function validOutput(schema, values, instance) {
   if (!object(values) || !own(values, 'kind') || !own(schema.variants, values.kind)) return false;
   const { kind, ...fields } = values;
   return typeof kind === 'string' && validFields(schema.variants[kind], fields, instance);
+}
+
+function workChecks(activity) {
+  const anchor = activity.routes[0].settle?.from;
+  const fixedIssue = anchor?.startsWith('in.') && activity.routes.every(({settle}) => settle?.from === anchor);
+  return activity.checks.map(({id, method, criterion, with: {evidence, issue, entry}}) => {
+    let instruction = `${evidence} must reference ${entry.const} registered this round with ${issue} in its basis. ` +
+      `Include ${evidence} in the submission basis.`;
+    if (fixedIssue) instruction += ` ${issue} must identify the same issue as ${anchor}.`;
+    return {id, method, criterion: criterion ? `${criterion} ${instruction}` : instruction};
+  });
 }
 
 function emptyMaterials() {
@@ -245,7 +296,7 @@ class Instance {
       rows.set(current, row.values);
       const fields = row.fields.variants?.[row.values.kind] ?? row.fields;
       for (const [field, child] of Object.entries(row.values)) {
-        stack.push([fields[field] ?? fields[field + '?'], child]);
+        stack.push([fieldType(fields, field), child]);
       }
     }
     return found;
@@ -259,7 +310,7 @@ class Instance {
       const declaration = this.definition.activities[result.activity].output;
       const fields = declaration.variants?.[result.output.kind] ?? declaration;
       const visible = Object.entries(result.output).filter(([field, value]) => {
-        const selected = this.material(binding, fields[field] ?? fields[field + '?'], value);
+        const selected = this.material(binding, fieldType(fields, field), value);
         if (!selected) return false;
         addMaterials(material, selected);
         return true;
@@ -277,7 +328,8 @@ class Instance {
     if (exit.return && (!base || base.activity !== target || !text(valueOf(exit.reason, context)))) {
       const source = !base || base.activity !== target ? exit.base : exit.reason;
       const candidate = pending?.type === 'resultId' && (source === 'result' || source.startsWith('out.'));
-      return {failure: candidate ? 'rejected' : 'invalidated'};
+      if (!candidate) return {failure: 'invalidated'};
+      return {failure: 'rejected', fields: source.startsWith('out.') ? [source.slice(4)] : []};
     }
     const input = exit.return ? {...base.input} : mappedInputs(exit.with, context);
     const binding = this.bindingFor(target, input);
@@ -285,15 +337,9 @@ class Instance {
       return {failure: 'invalidated'};
     }
     const activity = this.definition.activities[target];
-    const issueInputs = new Map();
-    for (const {settle} of activity.routes) {
-      if (settle?.from.startsWith('in.')) {
-        const field = settle.from.slice(3);
-        if (!issueInputs.has(field)) issueInputs.set(field, new Set());
-        issueInputs.get(field).add(settle.entry);
-      }
-    }
+    const issueInputs = this.context.issueInputs(this.definition, target);
     let rejected = false;
+    const fields = [];
     for (const [declared, type] of Object.entries(activity.input)) {
       const optional = declared.endsWith('?'), field = optional ? declared.slice(0, -1) : declared;
       const issueEntries = issueInputs.get(field);
@@ -308,8 +354,16 @@ class Instance {
         (source.startsWith('out.') || source === 'result');
       if (!candidate) return {failure: 'invalidated'};
       rejected = true;
+      if (source === 'result') {
+        const schema = pending.fields.variants?.[pending.values.kind] ?? pending.fields;
+        for (const [name, value] of Object.entries(pending.values)) {
+          if (!this.material(binding, fieldType(schema, name), value, pending)) fields.push(name);
+        }
+      } else {
+        fields.push(source.slice(4));
+      }
     }
-    return rejected ? {failure: 'rejected'} : {input};
+    return rejected ? {failure: 'rejected', fields} : {input};
   }
 
   install(exit, context, prepared = {}) {
@@ -379,7 +433,7 @@ class Instance {
     const fields = this.definition.activities[work.activity].input;
     const material = emptyMaterials();
     const visible = Object.entries(work.input).filter(([field, value]) => {
-      const selected = this.material(work.binding, fields[field] ?? fields[field + '?'], value);
+      const selected = this.material(work.binding, fieldType(fields, field), value);
       if (!selected) return false;
       addMaterials(material, selected);
       return true;
@@ -412,8 +466,10 @@ class Instance {
     const {input, material = emptyMaterials()} = this.readInput(p);
     const baseline = p.rework && this.material(p.binding, 'resultId', p.rework.base);
     if (baseline) addMaterials(material, baseline);
-    const inputSchema = this.definition.activities[p.activity].input;
-    return {outcome: 'work', input, inputSchema, ...lookup,
+    const activity = this.definition.activities[p.activity];
+    const {goal, input: inputSchema} = activity;
+    return {outcome: 'work', goal, input, inputSchema, ...lookup,
+      ...(activity.checks?.length && {checks: workChecks(activity)}),
       ...(baseline && {rework: {base: p.rework.base, edit: [...p.rework.edit], reason: p.rework.reason}}),
       ...materialView(material), ...(this.context && this.context.projection(p.binding, material))};
   }
@@ -448,7 +504,7 @@ class Instance {
     if (stale) return 'STALE_WORK';
     if (own(request, 'expectedViewSeq') && request.expectedViewSeq !== this.viewSeq) return 'STALE_VIEW';
 
-    const finish = (outcome, resultId) => {
+    const finish = (outcome, resultId, correction) => {
       if (version11 && !['accepted', 'rejected', 'invalidated'].includes(outcome)) return outcome;
       if (version11 || outcome === 'accepted') this.viewSeq++;
       const row = {request, outcome};
@@ -457,7 +513,11 @@ class Instance {
         if (outcome === 'accepted') {
           details = {...details, resultId, transitionId: 'T' + this.viewSeq, appliedSeq: this.viewSeq};
         } else if (outcome === 'rejected') {
-          details = {...details, reason: 'The candidate does not satisfy the activity or handoff contract.', paths: []};
+          const paths = (correction?.fields ?? [])
+            .filter(field => !p.rework || p.rework.edit.has(field))
+            .map(field => '/output/' + field.replaceAll('~', '~0').replaceAll('/', '~1'));
+          details = {...details, reason: correction?.reason ?? 'The candidate does not satisfy the activity or handoff contract.',
+            paths: [...new Set([...paths, ...(correction?.paths ?? [])])].sort()};
         } else {
           details = {...details, reason: 'The required handoff cannot be installed.'};
         }
@@ -480,21 +540,49 @@ class Instance {
     if (this.context && Object.keys(spec.input).some(field => !field.endsWith('?') && !own(input, field))) {
       return finish('NOT_VISIBLE');
     }
+    const checks = spec.checks ?? [];
+    const rejectedEvidence = fields => finish('rejected', undefined, {
+      reason: 'Supply evidence registered in this round for the exact issue version.', fields,
+    });
+    if (object(output)) {
+      const invalidEvidence = checks.map(check => check.with.evidence.slice(4))
+        .filter(field => !own(output, field) || !isEntryRef(output[field]));
+      if (invalidEvidence.length) return rejectedEvidence(invalidEvidence);
+    }
     if (validOutput(spec.output, output, this)) {
       const fields = spec.output.variants?.[output.kind] ?? spec.output;
       if (this.context && (!Object.entries(output).every(([key, value]) =>
-        this.material(p.binding, fields[key] ?? fields[key + '?'], value)) ||
+        this.material(p.binding, fieldType(fields, key), value)) ||
         !(event.basis ?? []).every(ref => this.context.canUse(p.binding, ref)))) return finish('NOT_VISIBLE');
       const result = (version11 ? 'R' : 'result/') + (this.results.size + 1);
       const context = {start: this.start.input, in: input, out: output, result};
       const route = spec.routes.find(route => own(route, 'default') || matches(route.when, context));
       const exit = route.exit ?? route.default;
-      const item = this.context?.settlement(p.binding, route.settle, context, material.refs);
-      const settlementFailure = typeof item === 'string' ? item : null;
+      const {item, failure: settlementFailure, fields: settlementFields = []} =
+        this.context?.settlement(p.binding, route.settle, context, material.refs) ?? {};
       // A permanent delivery failure takes priority over a correctable settlement rejection.
       if (settlementFailure && settlementFailure !== 'rejected') return finish(settlementFailure);
       const prepared = this.prepareHandoff(exit, context, {id: result, type: 'resultId', fields: spec.output, values: output});
-      if (prepared.failure || settlementFailure) return finish(prepared.failure ?? settlementFailure);
+      if (prepared.failure === 'invalidated') return finish('invalidated');
+      if (prepared.failure || settlementFailure) {
+        const reason = prepared.failure ? 'Supply references permitted for this handoff.' :
+          'Check the issue required by the selected settlement rule.';
+        return finish('rejected', undefined, {reason, fields: [...(prepared.fields ?? []), ...settlementFields]});
+      }
+      const rejectedFields = [];
+      let missingBasis = false;
+      for (const {with: args} of checks) {
+        const evidence = valueOf(args.evidence, context), issue = valueOf(args.issue, context);
+        if (!this.context.checkIssueEvidence(p, args.entry.const, evidence, issue)) {
+          rejectedFields.push(args.evidence.slice(4));
+        } else if (!(event.basis ?? []).some(ref => ref.id === evidence.id && ref.version === evidence.version)) {
+          missingBasis = true;
+        }
+      }
+      if (rejectedFields.length) return rejectedEvidence(rejectedFields);
+      if (missingBasis) return finish('rejected', undefined, {
+        reason: 'Include the submitted evidence reference in basis.', paths: ['/basis'],
+      });
       this.results.set(result, {activity, round, input, output, ...(event.basis && {basis: event.basis})});
       this.install(exit, context, prepared);
       if (item) this.context.close(item, result);
@@ -587,12 +675,12 @@ function matchRows(expected, actual) {
 }
 
 function checkWork(expected, view, label) {
-  fixtureFields(expected, ['input', 'inputSchema', 'items', 'pinned', 'actions', 'actionInputs',
-    'contextReceipt', 'receipt', 'materials', 'rework']);
+  fixtureFields(expected, ['goal', 'input', 'inputSchema', 'items', 'pinned', 'actions', 'actionInputs',
+    'contextReceipt', 'receipt', 'materials', 'rework', 'checks']);
   for (const [key, value] of Object.entries(expected)) {
     let matches;
     if (key === 'input' || key === 'inputSchema') matches = equal(value, view[key] ?? {});
-    else if (['actionInputs', 'contextReceipt', 'receipt', 'materials', 'rework'].includes(key)) {
+    else if (['goal', 'actionInputs', 'contextReceipt', 'receipt', 'materials', 'rework', 'checks'].includes(key)) {
       matches = equal(value, view[key] ?? null);
     } else if (key === 'actions') matches = Array.isArray(value) && equal([...value].sort(), [...(view.actions ?? [])].sort());
     else matches = matchRows(value, view[key] ?? []);

@@ -72,25 +72,29 @@
               {"entry": "observations", "key": "axis", "ref": {"$context": "obsA"}, "kind": "evidence", "value": "The y-axis step is 2.", "source": null},
               {"entry": "dispute", "key": "day-69", "ref": {"$context": "issueRetry"}, "kind": "issue", "value": "Check the height of the day-69 bar.", "state": "open", "basis": [{"$context": "obsA"}]}
             ],
-            "actions": ["observations", "calibration", "dispute"]
+            "actions": ["observations", "calibration", "dispute", "verification"]
           }},
         {"op": "registerContext", "actor": "P2", "key": "p2-observe", "entry": "observations", "businessKey": "axis", "value": "The y-axis step is 2.", "as": "obsB"},
-        {"op": "submit", "actor": "P2", "key": "hidden-basis", "output": {"conclusion": "The day-69 bar in the figure reads 12.", "settledItem": {"$context": "issue"}}, "basis": [{"$context": "note"}]},
+        {"op": "registerContext", "actor": "P2", "key": "record-verification", "entry": "verification", "businessKey": "day-69", "value": "Using the y-axis step in the figure, the day-69 bar reads 12.", "basis": [{"$context": "issue"}, {"$context": "obsB"}], "as": "verification"},
+        {"op": "submit", "actor": "P2", "key": "hidden-basis", "output": {"conclusion": "The day-69 bar in the figure reads 12.", "settledItem": {"$context": "issue"}, "evidence": {"$context": "verification"}}, "basis": [{"$context": "note"}]},
         {"op": "getWork", "actor": "P2", "key": "both-observations", "expectWork": {
             "items": [
+              {"entry": "verification", "key": "day-69", "ref": {"$context": "verification"}, "kind": "evidence", "value": "Using the y-axis step in the figure, the day-69 bar reads 12.", "basis": [{"$context": "issue"}, {"$context": "obsB"}], "source": {"instanceId": "I1", "workId": "resolve:1", "round": 1}},
               {"entry": "brief", "key": "commission", "kind": "evidence", "value": "Check the day-69 reading in Figure 1."},
               {"entry": "observations", "key": "axis", "ref": {"$context": "obsA"}, "kind": "evidence", "value": "The y-axis step is 2."},
               {"entry": "observations", "key": "axis", "ref": {"$context": "obsB"}, "kind": "evidence", "value": "The y-axis step is 2."},
               {"entry": "dispute", "key": "day-69", "ref": {"$context": "issueRetry"}, "kind": "issue", "value": "Check the height of the day-69 bar.", "state": "open", "basis": [{"$context": "obsA"}]}
             ]
           }},
-        {"op": "submit", "actor": "P2", "key": "confirm", "output": {"conclusion": "The day-69 bar in the figure reads 12.", "settledItem": {"$context": "issue"}}, "basis": [{"$context": "obsB"}]},
-        {"op": "submit", "actor": "P2", "key": "confirm", "output": {"conclusion": "The day-69 bar in the figure reads 12.", "settledItem": {"$context": "issue"}}, "basis": [{"$context": "obsB"}]},
+        {"op": "submit", "actor": "P2", "key": "check-observation-only", "output": {"conclusion": "The day-69 bar in the figure reads 12.", "settledItem": {"$context": "issue"}, "evidence": {"$context": "obsB"}}, "basis": [{"$context": "obsB"}]},
+        {"op": "submit", "actor": "P2", "key": "confirm", "output": {"conclusion": "The day-69 bar in the figure reads 12.", "settledItem": {"$context": "issue"}, "evidence": {"$context": "verification"}}, "basis": [{"$context": "obsB"}, {"$context": "verification"}]},
+        {"op": "submit", "actor": "P2", "key": "confirm", "output": {"conclusion": "The day-69 bar in the figure reads 12.", "settledItem": {"$context": "issue"}, "evidence": {"$context": "verification"}}, "basis": [{"$context": "obsB"}, {"$context": "verification"}]},
         {"op": "getWork", "actor": "P3", "key": "current-and-pinned", "expectWork": {
             "input": {"item": {"$context": "issue"}, "decision": "R2"},
-            "materials": {"results": {"R2": {"conclusion": "The day-69 bar in the figure reads 12.", "settledItem": {"$context": "issue"}}}, "facts": {}, "resources": []},
+            "materials": {"results": {"R2": {"conclusion": "The day-69 bar in the figure reads 12.", "settledItem": {"$context": "issue"}, "evidence": {"$context": "verification"}}}, "facts": {}, "resources": []},
             "actions": ["dispute"],
             "items": [
+              {"entry": "verification", "key": "day-69", "ref": {"$context": "verification"}, "kind": "evidence", "value": "Using the y-axis step in the figure, the day-69 bar reads 12.", "basis": [{"$context": "issue"}], "source": {"instanceId": "I1", "workId": "resolve:1", "round": 1}},
               {"entry": "privateNote", "key": "day-69", "ref": {"$context": "note"}, "kind": "evidence", "value": "The first reading was 12."},
               {"entry": "dispute", "key": "day-69", "kind": "issue", "ref": {"$context": "issue", "version": 2}, "state": "closed", "settledBy": {"instanceId": "I1", "resultId": "R2"}}
             ],
@@ -102,9 +106,9 @@
         {"op": "submit", "actor": "P3", "key": "received", "output": {}},
         {"op": "getWork", "actor": "P3", "key": "after-completion", "expectWork": {
             "input": {},
-            "materials": {"results": {"R2": {"conclusion": "The day-69 bar in the figure reads 12.", "settledItem": {"$context": "issue"}}, "R3": {}}, "facts": {}, "resources": []},
+            "materials": {"results": {"R2": {"conclusion": "The day-69 bar in the figure reads 12.", "settledItem": {"$context": "issue"}, "evidence": {"$context": "verification"}}, "R3": {}}, "facts": {}, "resources": []},
             "actions": [],
-            "items": [{"entry": "privateNote", "ref": {"$context": "note"}, "value": "The first reading was 12."}],
+            "items": [{"entry": "privateNote", "ref": {"$context": "note"}, "value": "The first reading was 12."}, {"entry": "verification", "key": "day-69", "ref": {"$context": "verification"}, "kind": "evidence", "value": "Using the y-axis step in the figure, the day-69 bar reads 12.", "basis": [{"$context": "issue"}], "source": {"instanceId": "I1", "workId": "resolve:1", "round": 1}}],
             "pinned": [
               {"entry": "dispute", "ref": {"$context": "issue"}, "state": "open", "basis": [{"$context": "note"}], "settledBy": null}
             ]
@@ -113,9 +117,9 @@
             "input": {}, "materials": null, "items": [], "actions": [], "pinned": []
           }}
       ],
-      "expect": ["OPEN:inspect:1", "OPEN:inspect:1", "OPEN:inspect:1", "OPEN:inspect:1", "OPEN:inspect:1", "OPEN:inspect:1", "OPEN:inspect:1", "OPEN:inspect:1", "OPEN:inspect:1", "OPEN:inspect:1", "OPEN:inspect:1", "OPEN:inspect:1", "OPEN:inspect:1", "OPEN:inspect:1", "OPEN:resolve:1", "OPEN:resolve:1", "OPEN:resolve:1", "OPEN:resolve:1", "OPEN:resolve:1", "OPEN:resolve:1", "OPEN:resolve:1", "OPEN:resolve:1", "OPEN:resolve:1", "OPEN:resolve:1", "OPEN:deliver:1", "OPEN:deliver:1", "OPEN:deliver:1", "OPEN:deliver:1", "DONE", "DONE", "DONE"],
-      "outcomes": ["work", "NOT_VISIBLE", "progress", "FORBIDDEN", "registered", "registered", "registered", "registered", "KEY_CONFLICT", "work", "rejected", "STALE_VIEW", "STALE_VIEW", "accepted", "registered", "STALE_WORK", "progress", "progress", "progress", "work", "registered", "NOT_VISIBLE", "work", "accepted", "accepted", "work", "CLOSED_ISSUE", "accepted", "progress", "progress"],
-      "final": {"conclusion": "The day-69 bar in the figure reads 12.", "settledItem": {"id": "C4", "version": 1}}
+      "expect": ["OPEN:inspect:1", "OPEN:inspect:1", "OPEN:inspect:1", "OPEN:inspect:1", "OPEN:inspect:1", "OPEN:inspect:1", "OPEN:inspect:1", "OPEN:inspect:1", "OPEN:inspect:1", "OPEN:inspect:1", "OPEN:inspect:1", "OPEN:inspect:1", "OPEN:inspect:1", "OPEN:inspect:1", "OPEN:resolve:1", "OPEN:resolve:1", "OPEN:resolve:1", "OPEN:resolve:1", "OPEN:resolve:1", "OPEN:resolve:1", "OPEN:resolve:1", "OPEN:resolve:1", "OPEN:resolve:1", "OPEN:resolve:1", "OPEN:resolve:1", "OPEN:resolve:1", "OPEN:deliver:1", "OPEN:deliver:1", "OPEN:deliver:1", "OPEN:deliver:1", "DONE", "DONE", "DONE"],
+      "outcomes": ["work", "NOT_VISIBLE", "progress", "FORBIDDEN", "registered", "registered", "registered", "registered", "KEY_CONFLICT", "work", "rejected", "STALE_VIEW", "STALE_VIEW", "accepted", "registered", "STALE_WORK", "progress", "progress", "progress", "work", "registered", "registered", "NOT_VISIBLE", "work", "rejected", "accepted", "accepted", "work", "CLOSED_ISSUE", "accepted", "progress", "progress"],
+      "final": {"conclusion": "The day-69 bar in the figure reads 12.", "settledItem": {"id": "C4", "version": 1}, "evidence": {"id": "C6", "version": 1}}
     },
     {
       "name": "value-cas-and-stale-issue-version",
@@ -149,7 +153,7 @@
               {"entry": "dispute", "key": "day-69", "ref": {"$context": "first"}, "kind": "issue", "value": "Check the height of the day-69 bar.", "state": "open", "basis": [{"$context": "axis1"}]}
             ]
           }},
-        {"op": "submit", "actor": "P2", "key": "settle-old", "output": {"conclusion": "The day-69 bar in the figure reads 12.", "settledItem": {"$context": "first"}}, "basis": [{"$context": "axis1"}]},
+        {"op": "submit", "actor": "P2", "key": "settle-old", "output": {"conclusion": "The day-69 bar in the figure reads 12.", "settledItem": {"$context": "first"}, "evidence": {"$context": "axis1"}}, "basis": [{"$context": "axis1"}]},
         {"op": "getWork", "actor": "P2", "key": "conflict-keeps-work-open", "expectWork": {
             "items": [
               {"entry": "brief", "key": "commission", "kind": "evidence", "value": "Check the day-69 reading in Figure 1."},
@@ -161,15 +165,17 @@
               {"entry": "dispute", "key": "day-69", "ref": {"$context": "first"}, "kind": "issue", "value": "Check the height of the day-69 bar.", "state": "open", "basis": [{"$context": "axis1"}]}
             ]
           }},
-        {"op": "submit", "actor": "P2", "key": "settle-old", "output": {"conclusion": "The day-69 bar in the figure reads 12.", "settledItem": {"$context": "first"}}, "basis": [{"$context": "axis1"}]},
+        {"op": "submit", "actor": "P2", "key": "settle-old", "output": {"conclusion": "The day-69 bar in the figure reads 12.", "settledItem": {"$context": "first"}, "evidence": {"$context": "axis1"}}, "basis": [{"$context": "axis1"}]},
         {"op": "registerContext", "actor": "P2", "key": "another-issue", "entry": "dispute", "businessKey": "day-68", "value": "Check the height of the day-68 bar.", "as": "other"},
-        {"op": "submit", "actor": "P2", "key": "substitute-issue", "output": {"conclusion": "The day-69 bar in the figure reads 12.", "settledItem": {"$context": "other"}}},
+        {"op": "submit", "actor": "P2", "key": "substitute-issue", "output": {"conclusion": "The day-69 bar in the figure reads 12.", "settledItem": {"$context": "other"}, "evidence": {"$context": "axis2"}}},
         {"op": "registerContext", "actor": "P2", "key": "rechecked", "entry": "observations", "businessKey": "day-69", "value": "Checked the day-69 bar against calibration version 2.", "basis": [{"$context": "axis2"}], "as": "rechecked"},
-        {"op": "submit", "actor": "P2", "key": "settle-current", "output": {"conclusion": "Rechecked with calibration version 2. The day-69 bar in the figure reads 12.", "settledItem": {"$context": "second"}}, "basis": [{"$context": "rechecked"}]},
+        {"op": "registerContext", "actor": "P2", "key": "record-reverification", "entry": "verification", "businessKey": "day-69", "value": "Using the second calibration, the day-69 bar reads 12.", "basis": [{"$context": "second"}, {"$context": "rechecked"}], "as": "verification"},
+        {"op": "submit", "actor": "P2", "key": "settle-current", "output": {"conclusion": "Rechecked with calibration version 2. The day-69 bar in the figure reads 12.", "settledItem": {"$context": "second"}, "evidence": {"$context": "verification"}}, "basis": [{"$context": "rechecked"}, {"$context": "verification"}]},
         {"op": "getWork", "actor": "P3", "key": "read-recovered-handoff", "expectWork": {
             "input": {"item": {"$context": "first"}, "decision": "R2"},
-            "materials": {"results": {"R2": {"conclusion": "Rechecked with calibration version 2. The day-69 bar in the figure reads 12.", "settledItem": {"$context": "second"}}}, "facts": {}, "resources": []},
+            "materials": {"results": {"R2": {"conclusion": "Rechecked with calibration version 2. The day-69 bar in the figure reads 12.", "settledItem": {"$context": "second"}, "evidence": {"$context": "verification"}}}, "facts": {}, "resources": []},
             "items": [
+              {"entry": "verification", "key": "day-69", "ref": {"$context": "verification"}, "kind": "evidence", "value": "Using the second calibration, the day-69 bar reads 12.", "basis": [{"$context": "second"}], "source": {"instanceId": "I1", "workId": "resolve:1", "round": 1}},
               {"entry": "dispute", "key": "day-69", "ref": {"$context": "second", "version": 3}, "state": "closed", "settledBy": {"instanceId": "I1", "resultId": "R2"}},
               {"entry": "dispute", "key": "day-68", "ref": {"$context": "other"}, "state": "open", "settledBy": null}
             ],
@@ -180,15 +186,15 @@
           }},
         {"op": "submit", "actor": "P3", "key": "received-recovery", "output": {}},
         {"op": "getWork", "actor": "P3", "key": "read-completed-recovery", "expectWork": {
-            "materials": {"results": {"R2": {"conclusion": "Rechecked with calibration version 2. The day-69 bar in the figure reads 12.", "settledItem": {"$context": "second"}}, "R3": {}}, "facts": {}, "resources": []},
-            "items": [],
+            "materials": {"results": {"R2": {"conclusion": "Rechecked with calibration version 2. The day-69 bar in the figure reads 12.", "settledItem": {"$context": "second"}, "evidence": {"$context": "verification"}}, "R3": {}}, "facts": {}, "resources": []},
+            "items": [{"entry": "verification", "key": "day-69", "ref": {"$context": "verification"}, "kind": "evidence", "value": "Using the second calibration, the day-69 bar reads 12.", "basis": [{"$context": "second"}], "source": {"instanceId": "I1", "workId": "resolve:1", "round": 1}}],
             "actions": [],
             "pinned": [{"entry": "dispute", "ref": {"$context": "second"}, "value": "Another mark points to the adjacent bar.", "basis": null}]
           }}
       ],
-      "expect": ["OPEN:inspect:1", "OPEN:inspect:1", "OPEN:inspect:1", "OPEN:inspect:1", "OPEN:inspect:1", "OPEN:inspect:1", "OPEN:inspect:1", "OPEN:inspect:1", "OPEN:inspect:1", "OPEN:inspect:1", "OPEN:resolve:1", "OPEN:resolve:1", "OPEN:resolve:1", "OPEN:resolve:1", "OPEN:resolve:1", "OPEN:resolve:1", "OPEN:resolve:1", "OPEN:resolve:1", "OPEN:deliver:1", "OPEN:deliver:1", "DONE", "DONE"],
-      "outcomes": ["registered", "registered", "VERSION_CONFLICT", "registered", "VERSION_CONFLICT", "STALE_VIEW", "registered", "registered", "work", "accepted", "work", "VERSION_CONFLICT", "work", "VERSION_CONFLICT", "registered", "rejected", "registered", "accepted", "work", "accepted", "progress"],
-      "final": {"conclusion": "Rechecked with calibration version 2. The day-69 bar in the figure reads 12.", "settledItem": {"id": "C3", "version": 2}}
+      "expect": ["OPEN:inspect:1", "OPEN:inspect:1", "OPEN:inspect:1", "OPEN:inspect:1", "OPEN:inspect:1", "OPEN:inspect:1", "OPEN:inspect:1", "OPEN:inspect:1", "OPEN:inspect:1", "OPEN:inspect:1", "OPEN:resolve:1", "OPEN:resolve:1", "OPEN:resolve:1", "OPEN:resolve:1", "OPEN:resolve:1", "OPEN:resolve:1", "OPEN:resolve:1", "OPEN:resolve:1", "OPEN:resolve:1", "OPEN:deliver:1", "OPEN:deliver:1", "DONE", "DONE"],
+      "outcomes": ["registered", "registered", "VERSION_CONFLICT", "registered", "VERSION_CONFLICT", "STALE_VIEW", "registered", "registered", "work", "accepted", "work", "VERSION_CONFLICT", "work", "VERSION_CONFLICT", "registered", "rejected", "registered", "registered", "accepted", "work", "accepted", "progress"],
+      "final": {"conclusion": "Rechecked with calibration version 2. The day-69 bar in the figure reads 12.", "settledItem": {"id": "C3", "version": 2}, "evidence": {"id": "C6", "version": 1}}
     },
     {
       "name": "reject-unreadable-handoff-and-correct",
@@ -196,7 +202,10 @@
       "events": [
         {"op": "registerContext", "actor": "P1", "key": "private-reading", "entry": "privateNote", "businessKey": "day-69", "value": "The first reading was 12.", "as": "note"},
         {"op": "submit", "actor": "P1", "key": "hand-private-ref", "output": {"kind": "report", "issue": {"$context": "note"}}},
-        {"op": "getWork", "actor": "P1", "key": "correct-in-original-work", "expectWork": {
+        {"op": "getWork", "actor": "P1", "key": "correct-in-original-work", "requestId": "hand-private-ref", "expectWork": {
+            "receipt": {"requestId": "hand-private-ref", "attemptId": "A1", "outcome": {
+              "kind": "rejected", "reason": "Supply references permitted for this handoff.", "paths": ["/output/issue"]
+            }},
             "input": {"figure": "Fig-1"},
             "items": [
               {"entry": "brief", "key": "commission", "kind": "evidence", "value": "Check the day-69 reading in Figure 1."},
@@ -219,7 +228,7 @@
               {"entry": "brief", "key": "commission", "kind": "evidence", "value": "Check the day-69 reading in Figure 1."},
               {"entry": "dispute", "key": "day-69", "ref": {"$context": "releasedIssue"}, "kind": "issue", "value": "Check the height of the day-69 bar.", "state": "open"}
             ],
-            "actions": ["observations", "calibration", "dispute"]
+            "actions": ["observations", "calibration", "dispute", "verification"]
           }}
       ],
       "expect": ["OPEN:inspect:1", "OPEN:inspect:1", "OPEN:inspect:1", "OPEN:inspect:1", "OPEN:inspect:1", "OPEN:inspect:1", "OPEN:resolve:1", "OPEN:resolve:1"],
@@ -235,7 +244,10 @@
         {"op": "getWork", "actor": "P2", "key": "wrong-kind-no-successor", "expectWork": {
             "input": {}, "items": [], "actions": [], "pinned": []
           }},
-        {"op": "getWork", "actor": "P1", "key": "value-still-present", "expectWork": {
+        {"op": "getWork", "actor": "P1", "key": "value-still-present", "requestId": "wrong-kind", "expectWork": {
+            "receipt": {"requestId": "wrong-kind", "attemptId": "A1", "outcome": {
+              "kind": "rejected", "reason": "Supply references permitted for this handoff.", "paths": ["/output/issue"]
+            }},
             "input": {"figure": "Fig-1"},
             "items": [
               {"entry": "brief", "key": "commission", "kind": "evidence", "value": "Check the day-69 reading in Figure 1."},

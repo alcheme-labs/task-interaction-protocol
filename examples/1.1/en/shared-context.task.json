@@ -8,7 +8,7 @@
   "activities": {
     "inspect": {
       "assignee": "reader",
-      "goal": "Register the evidence and the disputed reading. Hand over the exact issue revision.",
+      "goal": "Register the evidence and the disputed reading, then hand off the exact issue version.",
       "execution": {"kind": "rule"},
       "input": {"figure": "text"},
       "output": {"variants": {"report": {"issue": "ref"}, "withNote": {"issue": "ref", "note": "ref"}}},
@@ -22,10 +22,14 @@
     },
     "resolve": {
       "assignee": "checker",
-      "goal": "Check the assigned issue against the figure and submit a conclusion with its evidence.",
+      "goal": "Check the assigned dispute against the figure, record the verification evidence, and submit the conclusion.",
       "execution": {"kind": "rule"},
       "input": {"item": "ref", "note?": "ref"},
-      "output": {"conclusion": "text", "settledItem": "ref"},
+      "output": {"conclusion": "text", "settledItem": "ref", "evidence": "ref"},
+      "checks": [{
+        "id": "verifyEvidence", "method": "checkIssueEvidence@1", "mode": "sync",
+        "with": {"evidence": "out.evidence", "issue": "out.settledItem", "entry": {"const": "verification"}}
+      }],
       "routes": [{
         "default": {"next": "deliver", "with": {"item": "in.item", "decision": "result", "note": "in.note"}},
         "settle": {"entry": "dispute", "from": "in.item", "versionFrom": "out.settledItem", "at": "accept"}
@@ -52,7 +56,8 @@
       "privateNote": {"scope": "figure", "kind": "evidence", "valueType": "text"},
       "observations": {"scope": "figure", "kind": "evidence", "valueType": "text"},
       "calibration": {"scope": "figure", "kind": "value", "valueType": "text"},
-      "dispute": {"scope": "figure", "kind": "issue", "valueType": "text"}
+      "dispute": {"scope": "figure", "kind": "issue", "valueType": "text"},
+      "verification": {"scope": "figure", "kind": "evidence", "valueType": "text"}
     },
     "activities": {
       "inspect": {
@@ -61,10 +66,10 @@
         "register": ["privateNote", "observations", "calibration", "dispute"]
       },
       "resolve": {
-        "read": ["brief", "observations", "calibration", "dispute"],
-        "register": ["observations", "calibration", "dispute"]
+        "read": ["brief", "observations", "calibration", "dispute", "verification"],
+        "register": ["observations", "calibration", "dispute", "verification"]
       },
-      "deliver": {"read": ["dispute", "privateNote"], "register": ["dispute"]}
+      "deliver": {"read": ["dispute", "privateNote", "verification"], "register": ["dispute"]}
     }
   }
 }

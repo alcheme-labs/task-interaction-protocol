@@ -22,10 +22,14 @@
     },
     "resolve": {
       "assignee": "checker",
-      "goal": "回到原图核对指定事项，附上依据并提交正式结论。",
+      "goal": "根据原图核对指定争议，登记复核依据并提交结论。",
       "execution": {"kind": "rule"},
       "input": {"item": "ref", "note?": "ref"},
-      "output": {"conclusion": "text", "settledItem": "ref"},
+      "output": {"conclusion": "text", "settledItem": "ref", "evidence": "ref"},
+      "checks": [{
+        "id": "verifyEvidence", "method": "checkIssueEvidence@1", "mode": "sync",
+        "with": {"evidence": "out.evidence", "issue": "out.settledItem", "entry": {"const": "verification"}}
+      }],
       "routes": [{
         "default": {"next": "deliver", "with": {"item": "in.item", "decision": "result", "note": "in.note"}},
         "settle": {"entry": "dispute", "from": "in.item", "versionFrom": "out.settledItem", "at": "accept"}
@@ -52,7 +56,8 @@
       "privateNote": {"scope": "figure", "kind": "evidence", "valueType": "text"},
       "observations": {"scope": "figure", "kind": "evidence", "valueType": "text"},
       "calibration": {"scope": "figure", "kind": "value", "valueType": "text"},
-      "dispute": {"scope": "figure", "kind": "issue", "valueType": "text"}
+      "dispute": {"scope": "figure", "kind": "issue", "valueType": "text"},
+      "verification": {"scope": "figure", "kind": "evidence", "valueType": "text"}
     },
     "activities": {
       "inspect": {
@@ -61,10 +66,10 @@
         "register": ["privateNote", "observations", "calibration", "dispute"]
       },
       "resolve": {
-        "read": ["brief", "observations", "calibration", "dispute"],
-        "register": ["observations", "calibration", "dispute"]
+        "read": ["brief", "observations", "calibration", "dispute", "verification"],
+        "register": ["observations", "calibration", "dispute", "verification"]
       },
-      "deliver": {"read": ["dispute", "privateNote"], "register": ["dispute"]}
+      "deliver": {"read": ["dispute", "privateNote", "verification"], "register": ["dispute"]}
     }
   }
 }

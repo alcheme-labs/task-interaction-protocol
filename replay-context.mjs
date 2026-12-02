@@ -120,6 +120,58 @@ export function inspectContext(definition) {
   }
 }
 
+function requiredIssueInputs(definition) {
+  const activities = Object.entries(definition.activities);
+  const slots = new Map();
+  for (const [name, activity] of activities) {
+    const read = new Set(definition.sharedContext.activities[name]?.read ?? []);
+    const inputs = new Map();
+    for (const [field, kind] of Object.entries(activity.input)) {
+      if (kind === 'ref') inputs.set(field.replace(/\?$/, ''), {read, upstream: []});
+    }
+    slots.set(name, inputs);
+  }
+
+  const pending = new Set();
+  for (const [name, activity] of activities) {
+    const inputs = slots.get(name);
+    for (const {settle} of activity.routes) {
+      if (!settle?.from.startsWith('in.')) continue;
+      const slot = inputs.get(settle.from.slice(3));
+      (slot.allowed ??= new Set()).add(settle.entry);
+      pending.add(slot);
+    }
+
+    // Conditional exits do not impose their successor's input rule on earlier work.
+    // A sole wait freezes the same input until its resume edge installs the successor.
+    if (activity.routes.length !== 1) continue;
+    const exit = activity.routes[0].default;
+    const edge = exit.wait ? definition.waits[exit.wait].resume : exit;
+    if (!edge.next) continue;
+    const target = slots.get(edge.next);
+    for (const [field, expression] of Object.entries(edge.with ?? {})) {
+      const destination = target.get(field);
+      if (!destination || typeof expression !== 'string' || !expression.startsWith('in.')) continue;
+      const source = inputs.get(expression.slice(3));
+      if (source) destination.upstream.push(source);
+    }
+  }
+
+  while (pending.size) {
+    const slot = pending.values().next().value;
+    pending.delete(slot);
+    const allowed = new Set([...slot.allowed].filter(entry => slot.read.has(entry)));
+    for (const source of slot.upstream) {
+      if (source.allowed && [...source.allowed].every(entry => allowed.has(entry))) continue;
+      source.allowed = source.allowed ? new Set([...source.allowed].filter(entry => allowed.has(entry))) : allowed;
+      pending.add(source);
+    }
+  }
+
+  return new Map([...slots].map(([name, inputs]) => [name,
+    new Map([...inputs].map(([field, slot]) => [field, slot.allowed]))]));
+}
+
 export class ReplayContext {
   constructor(rules, initialInput) {
     this.rules = rules;
@@ -196,6 +248,11 @@ export class ReplayContext {
   matchesIssue(ref, entries) {
     const item = this.items.get(ref.id);
     return item?.kind === 'issue' && entries.has(item.entry);
+  }
+
+  issueInputs(definition, activity) {
+    this.requiredIssueInputs ??= requiredIssueInputs(definition);
+    return this.requiredIssueInputs.get(activity);
   }
 
   canRegister(binding, entry) {
@@ -286,19 +343,28 @@ export class ReplayContext {
   }
 
   settlement(binding, rule, candidate, assignedRefs) {
-    if (!rule) return null;
+    if (!rule) return {};
     const [source, field] = rule.from.split('.');
     const anchor = candidate[source][field];
     const ref = rule.versionFrom ? candidate.out[rule.versionFrom.slice(4)] : anchor;
-    if (!this.canUse(binding, anchor) || !this.canUse(binding, ref)) return 'NOT_VISIBLE';
-    if (anchor.id !== ref.id) return 'rejected';
-    const item = this.items.get(ref.id);
-    if (item.entry !== rule.entry) return 'rejected';
+    if (!this.canUse(binding, anchor) || !this.canUse(binding, ref)) return {failure: 'NOT_VISIBLE'};
+    const item = this.items.get(anchor.id);
+    if (item.entry !== rule.entry) return {failure: 'rejected', fields: source === 'out' ? [field] : []};
+    if (anchor.id !== ref.id) return {failure: 'rejected', fields: [rule.versionFrom.slice(4)]};
     const assigned = binding.registered.has(ref.id) || assignedRefs.some(value => value.id === ref.id);
-    if (!assigned) return 'NOT_VISIBLE';
-    if (item.history.at(-1).state === 'closed') return 'CLOSED_ISSUE';
-    if (item.history.length !== ref.version) return 'VERSION_CONFLICT';
-    return item;
+    if (!assigned) return {failure: 'NOT_VISIBLE'};
+    if (item.history.at(-1).state === 'closed') return {failure: 'CLOSED_ISSUE'};
+    if (item.history.length !== ref.version) return {failure: 'VERSION_CONFLICT'};
+    return {item};
+  }
+
+  checkIssueEvidence(work, entry, evidence, issue) {
+    const evidenceItem = this.items.get(evidence.id);
+    const issueItem = this.items.get(issue.id);
+    if (evidenceItem.entry !== entry || issueItem.kind !== 'issue' || evidenceItem.scope !== issueItem.scope) return false;
+    const {source, basis} = evidenceItem.history[evidence.version - 1];
+    return source.actor === work.binding.actor && source.activity === work.activity && source.round === work.round &&
+      basis.some(ref => ref.id === issue.id && ref.version === issue.version);
   }
 
   close(item, result) {
