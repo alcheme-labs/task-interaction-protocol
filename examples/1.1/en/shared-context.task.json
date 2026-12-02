@@ -1,0 +1,68 @@
+{
+  "protocolVersion": "1.1",
+  "taskId": "check-figure",
+  "goal": "Check a reading against a figure and hand the supported conclusion to the requester.",
+  "roles": ["reader", "checker", "recipient"],
+  "distinctRoles": [["reader", "checker"]],
+  "start": {"input": {"brief": "text", "figure": "text"}, "activity": "inspect", "with": {"figure": "start.figure"}},
+  "activities": {
+    "inspect": {
+      "assignee": "reader",
+      "goal": "Register the evidence and the disputed reading. Hand over the exact issue revision.",
+      "execution": {"kind": "rule"},
+      "input": {"figure": "text"},
+      "output": {"variants": {"report": {"issue": "ref"}, "withNote": {"issue": "ref", "note": "ref"}}},
+      "routes": [
+        {
+          "when": ["out.kind", "eq", "withNote"],
+          "exit": {"next": "resolve", "with": {"item": "out.issue", "note": "out.note"}}
+        },
+        {"default": {"next": "resolve", "with": {"item": "out.issue"}}}
+      ]
+    },
+    "resolve": {
+      "assignee": "checker",
+      "goal": "Check the assigned issue against the figure and submit a conclusion with its evidence.",
+      "execution": {"kind": "rule"},
+      "input": {"item": "ref", "note?": "ref"},
+      "output": {"conclusion": "text"},
+      "routes": [{"default": {"next": "deliver", "with": {"item": "in.item", "decision": "result", "note": "in.note"}}}]
+    },
+    "deliver": {
+      "assignee": "recipient",
+      "goal": "Compare the handed-off version with the current issue status and acknowledge the conclusion.",
+      "execution": {"kind": "rule"},
+      "input": {"item": "ref", "decision": "resultId", "note?": "ref"},
+      "output": {},
+      "routes": [{"default": {"end": "in.decision"}}]
+    }
+  },
+  "sharedContext": {
+    "scopes": {"figure": {"parent": "$root", "subject": "start.figure"}},
+    "entries": {
+      "brief": {
+        "scope": "$root",
+        "kind": "evidence",
+        "valueType": "text",
+        "initial": {"key": "commission", "from": "start.brief"}
+      },
+      "privateNote": {"scope": "figure", "kind": "evidence", "valueType": "text"},
+      "observations": {"scope": "figure", "kind": "evidence", "valueType": "text"},
+      "calibration": {"scope": "figure", "kind": "value", "valueType": "text"},
+      "dispute": {"scope": "figure", "kind": "issue", "valueType": "text"}
+    },
+    "activities": {
+      "inspect": {
+        "open": ["figure"],
+        "read": ["brief", "privateNote", "observations", "calibration", "dispute"],
+        "register": ["privateNote", "observations", "calibration", "dispute"]
+      },
+      "resolve": {
+        "read": ["brief", "observations", "calibration", "dispute"],
+        "register": ["observations", "calibration", "dispute"],
+        "settle": [{"route": 0, "entry": "dispute", "from": "in.item", "at": "accept"}]
+      },
+      "deliver": {"read": ["dispute", "privateNote"], "register": ["dispute"]}
+    }
+  }
+}

@@ -1,0 +1,68 @@
+{
+  "protocolVersion": "1.1",
+  "taskId": "check-figure",
+  "goal": "核对论文图中的读数，把有证据的结论交给发起方。",
+  "roles": ["reader", "checker", "recipient"],
+  "distinctRoles": [["reader", "checker"]],
+  "start": {"input": {"brief": "text", "figure": "text"}, "activity": "inspect", "with": {"figure": "start.figure"}},
+  "activities": {
+    "inspect": {
+      "assignee": "reader",
+      "goal": "登记证据和待核对的读数，交出这条事项的确切版本。",
+      "execution": {"kind": "rule"},
+      "input": {"figure": "text"},
+      "output": {"variants": {"report": {"issue": "ref"}, "withNote": {"issue": "ref", "note": "ref"}}},
+      "routes": [
+        {
+          "when": ["out.kind", "eq", "withNote"],
+          "exit": {"next": "resolve", "with": {"item": "out.issue", "note": "out.note"}}
+        },
+        {"default": {"next": "resolve", "with": {"item": "out.issue"}}}
+      ]
+    },
+    "resolve": {
+      "assignee": "checker",
+      "goal": "回到原图核对指定事项，附上依据并提交正式结论。",
+      "execution": {"kind": "rule"},
+      "input": {"item": "ref", "note?": "ref"},
+      "output": {"conclusion": "text"},
+      "routes": [{"default": {"next": "deliver", "with": {"item": "in.item", "decision": "result", "note": "in.note"}}}]
+    },
+    "deliver": {
+      "assignee": "recipient",
+      "goal": "核对交接时引用的版本和事项的办理状态，再确认收到结论。",
+      "execution": {"kind": "rule"},
+      "input": {"item": "ref", "decision": "resultId", "note?": "ref"},
+      "output": {},
+      "routes": [{"default": {"end": "in.decision"}}]
+    }
+  },
+  "sharedContext": {
+    "scopes": {"figure": {"parent": "$root", "subject": "start.figure"}},
+    "entries": {
+      "brief": {
+        "scope": "$root",
+        "kind": "evidence",
+        "valueType": "text",
+        "initial": {"key": "commission", "from": "start.brief"}
+      },
+      "privateNote": {"scope": "figure", "kind": "evidence", "valueType": "text"},
+      "observations": {"scope": "figure", "kind": "evidence", "valueType": "text"},
+      "calibration": {"scope": "figure", "kind": "value", "valueType": "text"},
+      "dispute": {"scope": "figure", "kind": "issue", "valueType": "text"}
+    },
+    "activities": {
+      "inspect": {
+        "open": ["figure"],
+        "read": ["brief", "privateNote", "observations", "calibration", "dispute"],
+        "register": ["privateNote", "observations", "calibration", "dispute"]
+      },
+      "resolve": {
+        "read": ["brief", "observations", "calibration", "dispute"],
+        "register": ["observations", "calibration", "dispute"],
+        "settle": [{"route": 0, "entry": "dispute", "from": "in.item", "at": "accept"}]
+      },
+      "deliver": {"read": ["dispute", "privateNote"], "register": ["dispute"]}
+    }
+  }
+}

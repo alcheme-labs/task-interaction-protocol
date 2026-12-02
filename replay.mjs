@@ -2,6 +2,7 @@
 // Independent in-memory consumer of the portable rule / observe-state profile.
 import { readFileSync } from 'node:fs';
 import { isDeepStrictEqual as equal } from 'node:util';
+import { inspectContext, isEntryRef, ReplayContext } from './replay-context.mjs';
 
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const text = value => typeof value === 'string' && value.trim().length > 0;
@@ -12,12 +13,12 @@ function requireThat(condition, message) {
   if (!condition) throw new Error(message);
 }
 
-function inspectFields(schema) {
+function inspectFields(schema, contextRefs = false) {
   requireThat(object(schema), 'field schema must be an object');
   const names = new Set();
   for (const [declaration, type] of Object.entries(schema)) {
     const name = declaration.replace(/\?$/, '');
-    requireThat(text(name) && !names.has(name) && types.has(type), 'invalid field ' + declaration);
+    requireThat(text(name) && !names.has(name) && (types.has(type) || contextRefs && type === 'ref'), 'invalid field ' + declaration);
     names.add(name);
   }
 }
@@ -28,7 +29,10 @@ function inspectWhen(test) {
 }
 
 function inspectDefinition(d) {
-  requireThat(d.protocolVersion === '1.0' && text(d.taskId) && text(d.goal), 'invalid definition header');
+  requireThat(['1.0', '1.1'].includes(d.protocolVersion) && text(d.taskId) && text(d.goal), 'invalid definition header');
+  const contextRefs = d.protocolVersion === '1.1' && own(d, 'sharedContext');
+  requireThat(!own(d, 'dispatchBudget'), 'dispatchBudget requires a host with enforceable dispatch reservations');
+  if (own(d, 'sharedContext')) inspectContext(d);
   for (const list of [d.roles, d.sources ?? []]) {
     requireThat(Array.isArray(list) && list.every(text) && list.length === new Set(list).size,
       'invalid role or source list');
@@ -75,12 +79,12 @@ function inspectDefinition(d) {
       'unsupported or invalid activity ' + name);
     requireThat((a.checks ?? []).length === 0 && (a.resourceUses ?? []).length === 0,
       'method checks and resource registration require another profile');
-    inspectFields(a.input);
+    inspectFields(a.input, contextRefs);
     if (own(a.output, 'variants')) {
       requireThat(object(a.output.variants) && Object.keys(a.output.variants).length, 'empty output variants');
-      Object.values(a.output.variants).forEach(inspectFields);
+      Object.values(a.output.variants).forEach(fields => inspectFields(fields, contextRefs));
     } else {
-      inspectFields(a.output);
+      inspectFields(a.output, contextRefs);
     }
     requireThat(Array.isArray(a.routes) && a.routes.length, 'missing routes for ' + name);
     a.routes.forEach((route, i) => {
@@ -96,14 +100,20 @@ function inspectDefinition(d) {
   }
   for (const [name, w] of Object.entries(waits)) {
     requireThat(w.mode === 'observe' && w.semantics === 'state' && d.sources?.includes(w.source) &&
-      text(w.subject) && !own(w, 'method'), 'unsupported or invalid wait ' + name);
+      text(w.subject) && !own(w, 'method') && !(w.resourceUses ?? []).length, 'unsupported or invalid wait ' + name);
     inspectFields(w.fact);
     inspectWhen(w.when);
     inspectExit(w.resume, true);
   }
 }
 
+function recordLiteral(value) {
+  return object(value) && own(value, 'const') && Object.keys(value).length === 1;
+}
+
 function valueOf(expression, context) {
+  if (recordLiteral(expression)) return expression.const;
+  if (typeof expression === 'boolean') return expression;
   requireThat(text(expression), 'invalid binding expression');
   let value = context;
   for (const step of expression.split('.')) {
@@ -120,7 +130,7 @@ function mappedInputs(withMap, context) {
 
 function matches(test, context) {
   const value = valueOf(test[0], context);
-  return value !== undefined && equal(value, test[2]);
+  return value !== undefined && equal(value, recordLiteral(test[2]) ? test[2].const : test[2]);
 }
 
 function validFields(schema, values, instance) {
@@ -139,6 +149,7 @@ function validFields(schema, values, instance) {
     if (type === 'bool' && typeof value !== 'boolean') return false;
     if (type === 'resultId' && !instance.results.has(value)) return false;
     if (type === 'factId' && !instance.facts.has(value)) return false;
+    if (type === 'ref' && !isEntryRef(value)) return false;
   }
   return Object.keys(values).every(key => declared.has(key));
 }
@@ -159,6 +170,8 @@ class Instance {
     this.rounds = new Map();
     this.waits = [];
     this.submitReceipts = new Map();
+    this.registerReceipts = new Map();
+    this.viewSeq = 1;
     this.final = null;
     for (const [declared, actual] of [
       [definition.roles, start.bindings], [definition.sources ?? [], start.sources ?? {}],
@@ -171,6 +184,7 @@ class Instance {
         'INVALID_BINDINGS: ' + left + ' and ' + right + ' require different actors');
     }
     requireThat(validFields(definition.start.input, start.input, this), 'invalid start input');
+    if (definition.sharedContext) this.context = new ReplayContext(definition.sharedContext, start.input);
     this.open(definition.start.activity, mappedInputs(definition.start.with, {start: start.input}));
   }
 
@@ -180,16 +194,66 @@ class Instance {
     const round = (this.rounds.get(activity) ?? 0) + 1;
     this.rounds.set(activity, round);
     this.position = {kind: 'open', activity, round, input, rework};
+    if (this.context) this.position.binding = this.bindingFor(activity, input);
   }
 
-  install(exit, context) {
+  bindingFor(activity, input) {
+    const spec = this.definition.activities[activity];
+    return this.context.bind(activity, input, this.start.bindings[spec.assignee], spec.input);
+  }
+
+  canUse(binding, type, value, pending, seen = new Set()) {
+    if (type === 'ref') return this.context.canUse(binding, value);
+    if (type !== 'resultId' && type !== 'factId') return true;
+    const id = type + '/' + value;
+    if (seen.has(id)) return true;
+    seen.add(id);
+    let row;
+    if (pending?.type === type && pending.id === value) row = pending;
+    else if (type === 'resultId') {
+      const result = this.results.get(value);
+      if (result) row = {fields: this.definition.activities[result.activity].output, values: result.output};
+    } else row = this.facts.get(value);
+    if (!row) return false;
+    const fields = row.fields.variants?.[row.values.kind] ?? row.fields;
+    return Object.entries(row.values).every(([field, v]) =>
+      this.canUse(binding, fields[field] ?? fields[field + '?'], v, pending, seen));
+  }
+
+  prepareHandoff(exit, context, pending) {
+    const target = exit.next ?? exit.return;
+    if (!this.context || !target) return {};
+    const base = exit.return ? this.results.get(valueOf(exit.base, context)) : null;
+    const input = exit.return ? {...base.input} : mappedInputs(exit.with, context);
+    const binding = this.bindingFor(target, input);
+    if (exit.return && !this.canUse(binding, 'resultId', valueOf(exit.base, context), pending)) {
+      return {failure: 'invalidated'};
+    }
+    let failure;
+    for (const [declared, type] of Object.entries(this.definition.activities[target].input)) {
+      const optional = declared.endsWith('?'), field = optional ? declared.slice(0, -1) : declared;
+      if (own(input, field) && this.canUse(binding, type, input[field], pending)) continue;
+      if (optional) {
+        delete input[field];
+        continue;
+      }
+      const source = exit.with?.[field];
+      const candidate = pending?.type === 'resultId' && typeof source === 'string' &&
+        (source.startsWith('out.') || source === 'result');
+      if (candidate) return {failure: 'rejected'};
+      failure = 'invalidated';
+    }
+    return {input, failure};
+  }
+
+  install(exit, context, prepared = {}) {
     if (own(exit, 'next')) {
-      this.open(exit.next, mappedInputs(exit.with, context));
+      this.open(exit.next, prepared.input ?? mappedInputs(exit.with, context));
     } else if (own(exit, 'return')) {
       const base = this.results.get(valueOf(exit.base, context));
       const reason = valueOf(exit.reason, context);
       requireThat(base && base.activity === exit.return && text(reason), 'invalid result or reason for rework');
-      this.open(exit.return, base.input, {base, edit: new Set(exit.edit), reason});
+      this.open(exit.return, prepared.input ?? base.input, {base, edit: new Set(exit.edit), reason});
     } else if (own(exit, 'wait')) {
       const name = exit.wait;
       const spec = this.definition.waits[name];
@@ -215,8 +279,60 @@ class Instance {
     return 'DONE';
   }
 
+  register(event) {
+    requireThat(this.context, 'registerContext requires a shared-context definition');
+    const p = this.position, actor = event.actor;
+    if (!Object.values(this.start.bindings).includes(actor)) return {outcome: 'NOT_VISIBLE'};
+    const key = JSON.stringify([actor, event.key]);
+    const prior = this.registerReceipts.get(key);
+    const {entry, businessKey, value} = event;
+    const activity = event.activity ?? prior?.request.activity ?? p.activity;
+    const round = event.round ?? prior?.request.round ?? p.round;
+    const expectedViewSeq = own(event, 'expectedViewSeq') ? event.expectedViewSeq : prior?.request.expectedViewSeq ?? this.viewSeq;
+    const request = {activity, round, expectedViewSeq, entry, key: businessKey, value};
+    for (const field of ['basis', 'expectedVersion']) if (own(event, field)) request[field] = event[field];
+    if (prior) {
+      if (!this.context.canRead(prior.binding, prior.receipt.ref)) return {outcome: 'NOT_VISIBLE'};
+      return equal(request, prior.request) ? prior.receipt : {outcome: 'KEY_CONFLICT'};
+    }
+    if (p.kind !== 'open' || p.activity !== activity || p.round !== round) return {outcome: 'STALE_WORK'};
+    if (actor !== this.start.bindings[this.definition.activities[activity].assignee]) return {outcome: 'FORBIDDEN'};
+    if (expectedViewSeq !== this.viewSeq) return {outcome: 'STALE_VIEW'};
+    const ref = this.context.register(p, request, actor);
+    if (typeof ref === 'string') return {outcome: ref};
+    const receipt = {outcome: 'registered', ref, requestId: event.key};
+    this.registerReceipts.set(key, {request, receipt, binding: p.binding});
+    return receipt;
+  }
+
+  visibleInput(work) {
+    if (!this.context) return work.input;
+    const fields = this.definition.activities[work.activity].input;
+    return Object.fromEntries(Object.entries(work.input).filter(([field, value]) =>
+      this.canUse(work.binding, fields[field] ?? fields[field + '?'], value)));
+  }
+
+  getWork(actor, requestId) {
+    if (!Object.values(this.start.bindings).includes(actor)) return {outcome: 'NOT_VISIBLE'};
+    const p = this.position;
+    const receipt = this.registerReceipts.get(JSON.stringify([actor, requestId]));
+    const lookup = receipt && this.context.canRead(receipt.binding, receipt.receipt.ref)
+      ? {contextReceipt: receipt.receipt} : {};
+    if (p.kind !== 'open' || actor !== this.start.bindings[this.definition.activities[p.activity].assignee]) {
+      return {outcome: 'progress', ...lookup};
+    }
+    const input = this.visibleInput(p);
+    const inputSchema = this.definition.activities[p.activity].input;
+    return {outcome: 'work', input, inputSchema, ...lookup, ...(this.context && this.context.projection(p.binding, input))};
+  }
+
   submit(event) {
     const p = this.position;
+    if (this.definition.protocolVersion === '1.1') {
+      const fields = ['op', 'actor', 'key', 'output', 'activity', 'round', 'expectedViewSeq'];
+      if (this.context) fields.push('basis');
+      fixtureFields(event, fields);
+    }
     if (!Object.values(this.start.bindings).includes(event.actor)) return 'NOT_VISIBLE';
     const key = JSON.stringify([event.actor, event.key]);
     const receipt = this.submitReceipts.get(key);
@@ -224,11 +340,29 @@ class Instance {
     const activity = event.activity ?? receipt?.request.activity ?? p.activity;
     const round = event.round ?? receipt?.request.round ?? p.round;
     const request = {activity, round, output: event.output};
+    if (this.definition.protocolVersion === '1.1') {
+      request.expectedViewSeq = own(event, 'expectedViewSeq') ? event.expectedViewSeq : receipt?.request.expectedViewSeq ?? this.viewSeq;
+    }
+    if (own(event, 'basis')) {
+      requireThat(this.context, 'basis requires shared-context support');
+      request.basis = event.basis;
+    }
     if (receipt) return equal(receipt.request, request) ? receipt.outcome : 'KEY_CONFLICT';
     const spec = own(this.definition.activities, activity) && this.definition.activities[activity];
+    const stale = p.kind !== 'open' || activity !== p.activity || round !== p.round;
+    if (this.definition.protocolVersion === '1.1' && stale) return 'STALE_WORK';
     if (spec && this.start.bindings[spec.assignee] !== event.actor) return 'FORBIDDEN';
-    if (p.kind !== 'open' || activity !== p.activity || round !== p.round) return 'STALE_WORK';
+    if (stale) return 'STALE_WORK';
+    if (own(request, 'expectedViewSeq') && request.expectedViewSeq !== this.viewSeq) return 'STALE_VIEW';
 
+    const finish = outcome => {
+      if (this.definition.protocolVersion === '1.1') {
+        if (!['accepted', 'rejected', 'invalidated'].includes(outcome)) return outcome;
+        if (outcome !== 'accepted') this.viewSeq++;
+      }
+      this.submitReceipts.set(key, {request, outcome});
+      return outcome;
+    };
     let output = event.output;
     if (p.rework && object(output)) {
       const previous = p.rework.base.output;
@@ -237,19 +371,49 @@ class Instance {
       output = permitted ? {...previous, ...output} : undefined;
     }
     let outcome = 'rejected';
+    if (this.context && own(event, 'basis') && (!Array.isArray(event.basis) || !event.basis.every(isEntryRef))) {
+      return finish('rejected');
+    }
+    const input = this.visibleInput(p);
+    if (this.context && Object.keys(spec.input).some(field => !field.endsWith('?') && !own(input, field))) {
+      return finish('NOT_VISIBLE');
+    }
     if (validOutput(spec.output, output, this)) {
-      const result = 'result/' + (this.results.size + 1);
-      this.results.set(result, {activity, round, input: p.input, output});
-      const context = {start: this.start.input, in: p.input, out: output, result};
-      const route = spec.routes.find(route => own(route, 'default') || matches(route.when, context));
-      this.install(route.exit ?? route.default, context);
+      const fields = spec.output.variants?.[output.kind] ?? spec.output;
+      if (this.context && (!Object.entries(output).every(([key, value]) =>
+        this.canUse(p.binding, fields[key] ?? fields[key + '?'], value)) ||
+        !(event.basis ?? []).every(ref => this.context.canUse(p.binding, ref)))) return finish('NOT_VISIBLE');
+      const result = (this.definition.protocolVersion === '1.1' ? 'R' : 'result/') + (this.results.size + 1);
+      const context = {start: this.start.input, in: input, out: output, result};
+      const routeIndex = spec.routes.findIndex(route => own(route, 'default') || matches(route.when, context));
+      const route = spec.routes[routeIndex];
+      const exit = route.exit ?? route.default;
+      if (this.context && own(exit, 'next')) {
+        const target = this.definition.activities[exit.next];
+        for (const [field, expr] of Object.entries(exit.with ?? {})) {
+          if (own(target.input, field) && typeof expr === 'string' && expr.startsWith('in.') &&
+              !own(input, expr.slice(3)) && (own(p.input, expr.slice(3)) || own(spec.input, expr.slice(3) + '?'))) {
+            return finish('NOT_VISIBLE');
+          }
+        }
+      }
+      const item = this.context?.settlement(p, routeIndex, output);
+      if (typeof item === 'string') return finish(item);
+      const prepared = this.prepareHandoff(exit, context, {id: result, type: 'resultId', fields: spec.output, values: output});
+      if (prepared.failure) return finish(prepared.failure);
+      this.results.set(result, {activity, round, input, output, ...(event.basis && {basis: event.basis})});
+      this.install(exit, context, prepared);
+      if (item) this.context.close(item, result, event.actor);
+      this.viewSeq++;
       outcome = 'accepted';
     }
-    this.submitReceipts.set(key, {request, outcome});
-    return outcome;
+    return finish(outcome);
   }
 
   signal(event) {
+    if (this.definition.protocolVersion === '1.1') {
+      fixtureFields(event, ['op', 'source', 'key', 'subject', 'version', 'fact', 'wait', 'round']);
+    }
     const w = this.waits.findLast(w => (!own(event, 'wait') || w.name === event.wait) &&
       (!own(event, 'round') || w.round === event.round));
     if (!w || w.source !== event.source) return 'NOT_VISIBLE';
@@ -257,7 +421,8 @@ class Instance {
     const seen = w.receipts.get(event.key);
     if (seen) return equal(request, seen.request) ? seen.outcome : 'KEY_CONFLICT';
     if (!equal(event.subject, w.subject)) return 'NOT_VISIBLE';
-    if (!Number.isSafeInteger(event.version) || !validFields(w.spec.fact, event.fact, this)) return 'INVALID_FACT';
+    if (!Number.isSafeInteger(event.version) || (this.definition.protocolVersion === '1.1' && event.version < 0) ||
+        !validFields(w.spec.fact, event.fact, this)) return 'INVALID_FACT';
 
     let outcome;
     if (w.closed) {
@@ -269,13 +434,18 @@ class Instance {
     } else {
       requireThat(this.position === w, 'only the current wait may advance');
       w.latest = {version: event.version, fact: event.fact};
-      const factId = 'fact/' + (this.facts.size + 1);
-      this.facts.set(factId, event.fact);
+      const factId = (this.definition.protocolVersion === '1.1' ? 'F' : 'fact/') + (this.facts.size + 1);
+      this.facts.set(factId, {fields: w.spec.fact, values: event.fact});
       const context = {...w.context, fact: event.fact, factId};
       if (matches(w.spec.when, context)) {
-        this.install(w.spec.resume, context);
-        w.closed = true;
-        outcome = 'resumed';
+        const prepared = this.prepareHandoff(w.spec.resume, context);
+        if (prepared.failure) outcome = 'not_matched(invalidated)';
+        else {
+          this.install(w.spec.resume, context, prepared);
+          w.closed = true;
+          this.viewSeq++;
+          outcome = 'resumed';
+        }
       } else {
         outcome = 'not_matched(condition)';
       }
@@ -285,15 +455,84 @@ class Instance {
   }
 }
 
+function fixtureFields(value, fields) {
+  requireThat(object(value) && Object.keys(value).every(field => fields.includes(field)),
+    'unsupported fixture field in ' + JSON.stringify(value));
+}
+
+function expandRefs(value, aliases) {
+  if (Array.isArray(value)) return value.map(item => expandRefs(item, aliases));
+  if (!object(value)) return value;
+  if (own(value, '$context')) {
+    fixtureFields(value, ['$context', 'version']);
+    requireThat(aliases.has(value.$context), 'unknown fixture context alias ' + value.$context);
+    const ref = aliases.get(value.$context);
+    return own(value, 'version') ? {...ref, version: value.version} : ref;
+  }
+  return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, expandRefs(item, aliases)]));
+}
+
+// Each expected subset identifies one distinct row, including when two reports share a business key.
+function matchRows(expected, actual) {
+  if (!Array.isArray(expected) || expected.length !== actual.length) return false;
+  const matches = (row, key, value) => value === null && (key === 'source' || key === 'settledBy')
+    ? !own(row, key) : own(row, key) && equal(value, row[key]);
+  const assigned = new Map();
+  function assign(index, tried) {
+    return actual.some((row, i) => {
+      if (tried.has(i) || !Object.entries(expected[index]).every(([k, v]) => matches(row, k, v))) return false;
+      tried.add(i);
+      if (assigned.has(i) && !assign(assigned.get(i), tried)) return false;
+      assigned.set(i, index);
+      return true;
+    });
+  }
+  return expected.every((pattern, i) => object(pattern) && assign(i, new Set()));
+}
+
+function checkWork(expected, view, label) {
+  fixtureFields(expected, ['input', 'inputSchema', 'items', 'pinned', 'actions', 'contextReceipt']);
+  for (const [key, value] of Object.entries(expected)) {
+    let matches;
+    if (key === 'input' || key === 'inputSchema') matches = equal(value, view[key] ?? {});
+    else if (key === 'contextReceipt') matches = equal(value, view.contextReceipt ?? null);
+    else if (key === 'actions') matches = Array.isArray(value) && equal([...value].sort(), [...(view.actions ?? [])].sort());
+    else matches = matchRows(value, view[key] ?? []);
+    requireThat(matches, label + ': getWork ' + key + ' differs: expected ' +
+      JSON.stringify(value) + ', observed ' + JSON.stringify(view[key]));
+  }
+}
+
 function replay(definition, {name, start, events}) {
   const instance = new Instance(definition, start);
   const states = [instance.state()];
   const outcomes = [];
-  for (const event of events) {
+  const aliases = new Map();
+  for (const raw of events) {
+    const event = instance.context ? expandRefs(raw, aliases) : raw;
     requireThat(text(event.key), 'missing request key');
+    if (definition.protocolVersion === '1.1' && own(event, 'round')) {
+      requireThat(Number.isSafeInteger(event.round) && event.round > 0, 'round must be a positive integer');
+    }
     if (event.op === 'submit') outcomes.push(instance.submit(event));
     else if (event.op === 'signal') outcomes.push(instance.signal(event));
-    else throw new Error('unknown event ' + event.op);
+    else if (event.op === 'registerContext' && instance.context) {
+      fixtureFields(event, ['op', 'key', 'actor', 'activity', 'round', 'expectedViewSeq',
+        'entry', 'businessKey', 'value', 'basis', 'expectedVersion', 'as']);
+      const {outcome, ref} = instance.register(event);
+      if (ref && own(event, 'as')) {
+        requireThat(text(event.as) && (!aliases.has(event.as) || equal(aliases.get(event.as), ref)),
+          'fixture alias must identify one exact context revision');
+        aliases.set(event.as, ref);
+      }
+      outcomes.push(outcome);
+    } else if (event.op === 'getWork' && definition.protocolVersion === '1.1') {
+      fixtureFields(event, ['op', 'actor', 'key', 'requestId', 'expectWork']);
+      if (own(event, 'requestId')) requireThat(text(event.requestId), 'receipt lookup requires a nonempty requestId');
+      const view = instance.getWork(event.actor, event.requestId);
+      checkWork(event.expectWork ?? {}, view, name + '/' + event.key);
+      outcomes.push(view.outcome);
+    } else throw new Error('unknown event ' + event.op);
     states.push(instance.state());
   }
   return {name, states, outcomes, final: instance.final};

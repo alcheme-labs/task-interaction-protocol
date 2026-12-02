@@ -1,0 +1,142 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Task definition interchange format 1.1 / 任务定义交换格式 1.1",
+  "description": "Task Interaction Protocol 1.1 definitions with optional shared context and a dispatch budget. / 任务交互协议 1.1 定义，可声明共同上下文和派发预算。",
+  "$comment": "Use this file's retrieval URI to resolve the 1.0 definitions referenced here. The publisher checks named references, phase-specific port availability and types, scope ancestry and grants, and budget bounds. The task runtime derives authority and bindings from the published definition and authenticated context.",
+  "type": "object",
+  "required": ["protocolVersion", "taskId", "goal", "roles", "start", "activities"],
+  "properties": {
+    "protocolVersion": {"const": "1.1"},
+    "taskId": {"$ref": "#/$defs/nonBlank"},
+    "goal": {"$ref": "#/$defs/nonBlank"},
+    "roles": {"$ref": "../../definition.schema.json#/properties/roles"},
+    "distinctRoles": {"$ref": "../../definition.schema.json#/properties/distinctRoles"},
+    "sources": {"$ref": "../../definition.schema.json#/properties/sources"},
+    "start": {"$ref": "../../definition.schema.json#/$defs/start"},
+    "activities": {"$ref": "../../definition.schema.json#/properties/activities"},
+    "waits": {"$ref": "../../definition.schema.json#/properties/waits"},
+    "after": {"$ref": "../../definition.schema.json#/$defs/after"},
+    "sharedContext": {"$ref": "#/$defs/sharedContext"},
+    "dispatchBudget": {"$ref": "#/$defs/dispatchBudget"}
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "identifier": {"$ref": "../../definition.schema.json#/$defs/identifier"},
+    "nonBlank": {"$ref": "../../definition.schema.json#/$defs/nonBlank"},
+    "scopeName": {"oneOf": [{"const": "$root"}, {"$ref": "#/$defs/identifier"}]},
+    "startPort": {
+      "$ref": "../../definition.schema.json#/$defs/startPath",
+      "not": {"pattern": "\\..*\\."}
+    },
+    "scopeSubject": {
+      "anyOf": [
+        {"$ref": "#/$defs/startPort"},
+        {"$ref": "../../definition.schema.json#/$defs/inputPath"}
+      ],
+      "not": {"pattern": "\\..*\\."}
+    },
+    "settlementPort": {
+      "$ref": "../../definition.schema.json#/$defs/checkPath",
+      "not": {"pattern": "\\..*\\."}
+    },
+    "entryKind": {"enum": ["evidence", "value", "issue"]},
+    "names": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {"$ref": "#/$defs/identifier"}
+    },
+    "sharedContext": {
+      "type": "object",
+      "required": ["scopes", "entries", "activities"],
+      "properties": {
+        "scopes": {
+          "type": "object",
+          "propertyNames": {"$ref": "#/$defs/identifier"},
+          "additionalProperties": {"$ref": "#/$defs/scopeRule"}
+        },
+        "entries": {
+          "type": "object",
+          "propertyNames": {"$ref": "#/$defs/identifier"},
+          "additionalProperties": {"$ref": "#/$defs/entryRule"}
+        },
+        "activities": {
+          "type": "object",
+          "propertyNames": {"$ref": "#/$defs/identifier"},
+          "additionalProperties": {"$ref": "#/$defs/activityGrant"}
+        }
+      },
+      "additionalProperties": false
+    },
+    "scopeRule": {
+      "$comment": "A subject must be a required text port available when the runtime resolves the scope. The publisher rejects missing parents and cycles.",
+      "type": "object",
+      "required": ["parent", "subject"],
+      "properties": {
+        "parent": {"$ref": "#/$defs/scopeName"},
+        "subject": {"$ref": "#/$defs/scopeSubject"}
+      },
+      "additionalProperties": false
+    },
+    "entryRule": {
+      "type": "object",
+      "required": ["scope", "kind", "valueType"],
+      "properties": {
+        "scope": {"$ref": "#/$defs/scopeName"},
+        "kind": {"$ref": "#/$defs/entryKind"},
+        "valueType": {"enum": ["text", "bool", "ref"]},
+        "initial": {"$ref": "#/$defs/initialRegistration"}
+      },
+      "additionalProperties": false,
+      "if": {"required": ["initial"]},
+      "then": {"properties": {"scope": {"const": "$root"}}}
+    },
+    "initialRegistration": {
+      "$comment": "The referenced start port must be required and match this entry's valueType.",
+      "type": "object",
+      "required": ["key", "from"],
+      "properties": {
+        "key": {"$ref": "#/$defs/nonBlank"},
+        "from": {"$ref": "#/$defs/startPort"}
+      },
+      "additionalProperties": false
+    },
+    "activityGrant": {
+      "$comment": "The publisher resolves activity, scope and entry names and checks that entries named by register or settle are also explicitly named by read. Grants declare eligibility. The runtime binds actual work and verifies current authorization.",
+      "type": "object",
+      "properties": {
+        "open": {"$ref": "#/$defs/names"},
+        "read": {"$ref": "#/$defs/names"},
+        "register": {"$ref": "#/$defs/names"},
+        "settle": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {"$ref": "#/$defs/settlementRule"}
+        }
+      },
+      "additionalProperties": false
+    },
+    "settlementRule": {
+      "$comment": "The selected route and its possible variants must supply this required ref to an issue entry. Accept applies to a local non-wait exit. Resume applies to a request-mode wait and requires a matching successful fact.",
+      "type": "object",
+      "required": ["route", "entry", "from", "at"],
+      "properties": {
+        "route": {"type": "integer", "minimum": 0},
+        "entry": {"$ref": "#/$defs/identifier"},
+        "from": {"$ref": "#/$defs/settlementPort"},
+        "at": {"enum": ["accept", "resume"]}
+      },
+      "additionalProperties": false
+    },
+    "dispatchBudget": {
+      "$comment": "The publisher checks maxPerDispatch <= limit and availability of the dispatchBudget capability. The quantities are integral quanta in the declared unit.",
+      "type": "object",
+      "required": ["unit", "limit", "maxPerDispatch"],
+      "properties": {
+        "unit": {"$ref": "#/$defs/nonBlank"},
+        "limit": {"type": "integer", "minimum": 1},
+        "maxPerDispatch": {"type": "integer", "minimum": 1}
+      },
+      "additionalProperties": false
+    }
+  }
+}

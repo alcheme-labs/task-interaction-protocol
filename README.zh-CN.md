@@ -1,4 +1,4 @@
-# 任务交互协议 1.0
+# 任务交互协议 1.1（草案）
 
 [English](README.md) · 简体中文
 
@@ -6,11 +6,14 @@
 
 **前端展示属于应用扩展。** `readDefinition` 返回已登记的要求，`getWork` 返回获准查看的实例状态、待办和允许动作，`submitResult` 接收本轮成果。各应用按自己的风格决定如何呈现这些能力。仅通过服务端接口就能验证任务的登记、运行和完成，依据分别是可读回的定义修订、实例状态与操作回执、最终成果及其结束依据。
 
-本版附可执行的本地登记和符合性演练。外部系统可以用相同文件和向量验证自己的接入。
+1.1 草案补上了待办之间共用依据的规则。以论文为例，第一步登记“图一这个数有争议”，拿到这条记录的版本引用。下一步打开自己的待办，就能沿引用找到那次报告，提交核对结果。运行时按任务规定的证据验收，并记下哪份结果解决了争议。每份任务自己定义角色和交接路线。[共同上下文条文与流程图](docs/共同上下文.md) · [1.1 宿主验收用例](docs/任务系统协议与运行边界_详细设计.md#shared-context-tests)
 
-**从一个例子开始。** “根据说明写一段结论。需要外部确认时等回执。复核者可以退回修改，最终交付采用的结论。”这句话对应两项活动、一个条件等待和一个结束出口。样例文件可以直接交给登记工具。[完整任务 JSON](review.task.json) · [定义格式](definition.schema.json) · [消息格式](messages.schema.json)
+| 协议版本 | 可运行任务 | 定义与消息格式 |
+| --- | --- | --- |
+| **1.1 草案** | [把待核事项交给下一份待办](examples/1.1/shared-context.task.json) · [回放向量](examples/1.1/conformance.json) | [定义](versions/1.1/definition.schema.json) · [消息](versions/1.1/messages.schema.json) |
+| **1.0** | [撰写结论、等待确认或退回复核](review.task.json) · [回放向量](conformance.json) | [定义](definition.schema.json) · [消息](messages.schema.json) |
 
-[运行本地示例](#local-walkthrough) · [接入自己的系统](#integration) · [详细设计与验收用例](docs/任务系统协议与运行边界_详细设计.md)
+[在本地运行两个版本](#local-walkthrough) · [接入自己的系统](#integration) · [核心流程与验收用例](docs/任务系统协议与运行边界_详细设计.md)
 
 <details>
 <summary>查看协议总图</summary>
@@ -27,7 +30,7 @@
 
 把接入 Skill 和本仓库交给开发 Agent。它会沿用你系统中的任务或分配，接通定义登记、领取待办、提交与结果读回。例如可以说：“用 `$task-protocol-integration` 把协议接入现有复核队列。验证服务重启后，复核者能读到最终采用的版本。” [英文 Skill](skills/task-protocol-integration/SKILL.md) · [中文译文](skills/task-protocol-integration/SKILL.zh-CN.md)
 
-使用 Codex 时，在**要接入协议的应用根目录**运行下列命令。命令会把协议仓库克隆到应用的同级目录，再通过符号链接让 Skill 找到配套的规范、样例和回放工具。已有本地副本时，把 `protocol_dir` 设为其绝对路径，从 `mkdir` 那行开始执行。也可以直接让 Agent 读取 `SKILL.md`。
+使用 Codex 时，在**要接入协议的应用根目录**运行下列命令。克隆命令取得仓库已发布的默认分支。使用 1.1 草案时，把 `protocol_dir` 设为含有 `versions/1.1` 的草案工作目录的绝对路径，从 `mkdir` 那行开始执行。符号链接让 Skill 找到相同版本的规范、样例和回放工具。也可以直接让 Agent 读取 `SKILL.md`。
 
 ```sh
 protocol_dir="$(dirname "$(pwd -P)")/task-interaction-protocol"
@@ -79,7 +82,7 @@ flowchart LR
 
 ## 2. 可移植文件与执行规则
 
-定义采用 UTF-8 JSON，每个对象的键必须唯一，数组保留先后顺序。YAML 可作等价展示，按同一棵 JSON 数据树校验。`protocolVersion:"1.0"` 指定协议格式，`taskId` 是逻辑任务名，根级 `goal` 是最终交付目标。`review-note@1` 是登记端分配的不可变修订，`instanceId` 标识一次启动。导入相同文件的另一端可自行分配修订标识。
+定义采用 UTF-8 JSON，每个对象的键必须唯一，数组保留先后顺序。YAML 可作等价展示，按同一棵 JSON 数据树校验。`protocolVersion` 指定协议格式（`"1.0"` 或 `"1.1"`），`taskId` 是逻辑任务名，根级 `goal` 是最终交付目标。`review-note@1` 是登记端分配的不可变修订，`instanceId` 标识一次启动。导入相同文件的另一端可自行分配修订标识。
 
 | 定义部件 | 约束 |
 | --- | --- |
@@ -90,6 +93,8 @@ flowchart LR
 | `routes` | 同类型 `eq` 比较，按声明顺序取第一条命中，最后是唯一默认出口。`next` 开下一轮，`return` 固定原成果、修改范围与理由，`wait` 存续接点，`end` 指向本实例的正式成果。每个可达活动须有能到达结束的路径 |
 | `checks`、`waits`、`after` | 必需检查绑定候选尝试。等待保存来源、对象、请求关联或起始游标、条件和续接映射。由来源推送事实。通知等事后订阅通过已提交事件的稳定标识去重 |
 | 资料 | `ref` 指向可重读的固定版本，`resultId` 指向已接纳交付，`factId` 指向本等待受理的事实。正文根据本次用途、执行者和版本读取。共享文档时，各端须识别同一原件和同一登记范围。整份替换在原件服务比较写入基线，冲突时保留候选 |
+| `sharedContext`（1.1，可选） | 声明协作范围、登记项及每项活动可用的操作。运行时结合具体派工与现行权限落实授权。现有的输出与输入映射可将精确版本引用传给下一份待办 |
+| `dispatchBudget`（1.1，可选） | 声明整项任务的额度和单次派发的最大预留量。声明此项时，宿主须支持在派发前计入在途工作占用的额度 |
 
 **发布端核对语义。** 校验入口和角色是否存在、每条边映射的类型、沿该路径实际可用的数据，以及最终交付和返修基线的活动归属。`out.reason` 只在含 `reason` 的输出变体中可用，`factId` 只在相应等待恢复时可用。方法版本、用途、来源及必需能力须能由目录解析。宿主声明自己支持的版本和能力，遇到无法解释的版本、字段或必需能力，返回明确的诊断。
 
@@ -103,7 +108,7 @@ flowchart LR
 
 ## 3. Agent 工具与交接消息
 
-请求包含 `protocolVersion`、`op`、`params`。应答沿用版本和操作名，返回 `result` 或 `error`。身份、安全域和授权动作取自认证上下文。启动可以指定获授权的待绑定主体。传输层可选进程调用、HTTP 或 Agent 工具。[消息 JSON Schema](messages.schema.json)
+请求包含 `protocolVersion`、`op`、`params`。应答沿用版本和操作名，返回 `result` 或 `error`。身份、安全域和授权动作取自认证上下文。启动可以指定获授权的待绑定主体。传输层可选进程调用、HTTP 或 Agent 工具。先通过发现接口选双方支持的 `protocolVersion`，再用选定版本查询操作和能力。1.0 发现应答可在 `protocolVersions` 列出 1.1，其操作列表仍使用 1.0 词汇。[1.0 消息](messages.schema.json) · [1.1 草案消息](versions/1.1/messages.schema.json)
 
 | 操作 | 何时调用 | 成功或可处理的结果 |
 | --- | --- | --- |
@@ -112,6 +117,7 @@ flowchart LR
 | `publishDefinition`、`readDefinition` | 在获授权目标登记，再按回执引用读回 | 首版传 `baseDefinition:null`，再版传预期旧修订。读精确修订取得当时的完整定义，读取时重验权限。登记成功时可尚无运行实例 |
 | `startTask`、`getWork` | 获启动授权后，用分配、定义、角色绑定及输入启动 | 启动回执给出实例号。受指派的主体用它读取当前目标、获权资料、输出要求及允许动作。只要求登记时到上一行即完成 |
 | `submitResult`、`signal` | 执行者交候选，受信来源为指定等待交事实 | 提交返回 `pending/accepted/rejected/invalidated`。信号返回 `pending/resumed/not_matched/already_resumed`。来源只取得自己的处理回执 |
+| `registerContext`（1.1） | 执行者从当前开放的 `getWork` 视图选择可登记项，提交内容和依据 | 回执给出该记录及其精确版本。运行时按派工与任务规则确定范围。仍有权限的执行者以原请求号、原内容重试可取回同一回执 |
 | `getResourceUsage` | 查看获权原件的跨任务读写登记 | 取得可见的用途及冲突。其他任务的私有活动和正文按权限过滤 |
 
 **如何比较执行端能力。** 1.0 的能力名区分大小写。按定义实际用到的内容推导 `requires`，编排者无需手工再维护一份能力清单。`roles.distinct` 对应非空的身份分离声明，`activity.method` 对应指定方法，按检查模式选择 `check.sync` 或 `check.async`，使用证明再要求 `check.methodReceipt`。等待按 `wait.<mode>.<semantics>` 标识，如 `wait.observe.state`，事后订阅使用 `after.event`。版本化资源自动要求 `resource.readVersion`，显式原件用途加 `resource.readLive`、`resource.edit` 或 `resource.replace`。跨端登记须能解析到共享的实际资源与登记服务。具体方法版本、来源和资料是否获权仍按用途另外核验。
@@ -137,7 +143,7 @@ flowchart LR
 
 ## 4. 用同一份定义验收
 
-样例中的撰写者和复核者分别绑定为 P1、P2，观察来源绑定为 S1。向量的 `start.sources`、提交中的 `actor` 和信号中的 `source` 是隔离夹具注入的受信上下文。实际协议从认证及绑定取得这些身份。为表示迟到事件，向量用活动或等待名加轮次定位旧对象，实际消息使用 `workId` 或 `waitId`。给两个独立执行端同样的任务、提交和外部事实，它们应得到相同的业务回执、待办或等待位置和最终交付。各端分配的内部 ID 依其指向的活动、轮次与成果归属对应。[输入及期望结果](conformance.json)
+1.0 复核样例中的撰写者和复核者分别绑定为 P1、P2，观察来源绑定为 S1。向量的 `start.sources`、提交中的 `actor` 和信号中的 `source` 是隔离夹具注入的受信上下文。实际协议从认证及绑定取得这些身份。为表示迟到事件，向量用活动或等待名加轮次定位旧对象，实际消息使用 `workId` 或 `waitId`。给两个独立执行端同样的任务、提交和外部事实，它们应得到相同的业务回执、待办或等待位置和最终交付。各端分配的内部 ID 依其指向的活动、轮次与成果归属对应。[输入及期望结果](conformance.json)
 
 | 路径 | 可观察结果 |
 | --- | --- |
@@ -151,26 +157,48 @@ flowchart LR
 
 ### 运行本地示例
 
-在本目录执行下列命令。登记端使用 Python 3、`jsonschema` 4.18 至 4.x 和 Python 自带的 SQLite。数据写入当前用户持有的临时目录。命令 `describe`、`validate`、`publish`、`read` 依次对应能力发现、定义校验、登记与精确读回。命令行通过退出码及 `ok` 字段返回结果，接入为 Agent 工具时按第 3 节封装消息。
+在协议仓库根目录执行。先启用已有的 Python 3 环境，依赖为 SQLite、`jsonschema` 4.18 至 4.x，命令行还需能找到 Node.js。下面为每个示例建立独立临时登记库，由新进程按发布回执读回精确修订，核对定义正文，最后比较两个解释端的完整 JSON 结果。命令可离线运行。
+
+运行 `python3 -m unittest discover -s tests -v` 可以一并检查 Schema、发布与版本冲突，并用 Python 和 Node 回放 1.0、1.1 的两种语言示例。
 
 ```sh
-samples=.
-scratch="$(mktemp -d)"
-python3 -m venv "$scratch/env"
-py="$scratch/env/bin/python"
-"$py" -m pip install 'jsonschema>=4.18,<5'
-"$py" author.py describe
-"$py" author.py validate "$samples/review.task.json"
-"$py" author.py publish "$samples/review.task.json" --db "$scratch/registry.sqlite" --request-id setup-1 > "$scratch/published.json"
-revision=$("$py" -c 'import json,sys; print(json.load(sys.stdin)["definition"])' < "$scratch/published.json")
-"$py" author.py read "$revision" --db "$scratch/registry.sqlite" > "$scratch/read.json"
-"$py" -c 'import json,sys; print(json.dumps(json.load(sys.stdin)["document"], ensure_ascii=False))' < "$scratch/read.json" > "$scratch/registered.json"
-"$py" replay.py "$scratch/registered.json" "$samples/conformance.json" --first-work
-"$py" replay.py "$scratch/registered.json" "$samples/conformance.json"
-node replay.mjs "$scratch/registered.json" "$samples/conformance.json"
+(
+  set -eu
+  python3 author.py describe
+  python3 author.py describe --protocol-version 1.1
+  for definition in review.task.json examples/1.1/shared-context.task.json; do
+    scratch=$(mktemp -d)
+    vectors="$(dirname "$definition")/conformance.json"
+    python3 author.py validate "$definition"
+    python3 author.py publish "$definition" --db "$scratch/registry.sqlite" \
+      --request-id setup-1 > "$scratch/published.json"
+    revision=$(python3 -c 'import json,sys; print(json.load(sys.stdin)["definition"])' < "$scratch/published.json")
+    python3 author.py read "$revision" --db "$scratch/registry.sqlite" > "$scratch/read.json"
+    python3 - "$definition" "$scratch/read.json" "$scratch/registered.json" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+source, receipt, output = map(Path, sys.argv[1:])
+document = json.loads(receipt.read_text(encoding="utf-8"))["document"]
+if document != json.loads(source.read_text(encoding="utf-8")):
+    raise SystemExit("读回的定义与原文不一致。")
+output.write_text(json.dumps(document, ensure_ascii=False), encoding="utf-8")
+PY
+    python3 replay.py "$scratch/registered.json" "$vectors" --first-work
+    python3 replay.py "$scratch/registered.json" "$vectors" > "$scratch/python.json"
+    node replay.mjs "$scratch/registered.json" "$vectors" > "$scratch/node.json"
+    python3 -m json.tool --sort-keys "$scratch/python.json" > "$scratch/python-sorted.json"
+    python3 -m json.tool --sort-keys "$scratch/node.json" > "$scratch/node-sorted.json"
+    diff -u "$scratch/python-sorted.json" "$scratch/node-sorted.json"
+    echo "$definition OK"
+  done
+)
 ```
 
-登记工具持久保存定义。`--first-work` 按第一位夹具执行者的身份展示真实映射出的子目标、输入及输出结构。Python 和 Node 两个独立的离线解释端均从读回的正文计算轨迹，可直接对照两条命令的 JSON 输出。本地夹具提供参与者身份、初始输入和外部事件。每条轨迹输出启动位置、逐事件业务回执与最终交付。接入真实宿主还需在获授权的入口验证登记与启动、撤权、重启、外部已经提交但确认丢失，以及并发消费同一等待。 [宿主验收用例 T01–T41](docs/任务系统协议与运行边界_详细设计.md#tests)
+`describe` 默认给出本地 1.0 能力，`--protocol-version 1.1` 列出本地可演练的实例内登记和接纳时办结，并标明对账外部写入回执后办结、`dispatchBudget` 等功能需要宿主提供。`validate` 和 `publish` 按定义声明的版本选择格式。`--first-work` 展示首位执行者实际看到的待办。1.0 向量覆盖复核、退回和外部等待。1.1 向量覆盖从首份待办登记事项，到下一份待办按引用接手。中英文示例使用各自的任务文案，对应相同的操作与结果。
+
+命令行把发布的定义保存在 SQLite。两个解释端使用夹具提供的身份和事件，在内存中按顺序回放。真实接入需走宿主的认证入口、持久存储和原件服务，核验撤权、并发修改、重启、外部写成但回执丢失及最终交付读回。两条完整用例分别推演从论文合成新表、两个任务回写同一原件。十一项 DS-Bot 故障逐项列出宿主与业务各自需要核对的结果。[1.0 宿主验收 T01–T41](docs/任务系统协议与运行边界_详细设计.md#tests) · [1.1 草案宿主验收 T42–T61](docs/任务系统协议与运行边界_详细设计.md#shared-context-tests)
 
 协议行为有变动时，在同一次修改中同步更新中英两版、对应的验收编号和接入 Skill。两版共用 Schema 和回放工具。英文与中文样例使用各自的任务文案和临时登记库，保持用例名称、事件顺序和预期回执一致。图有变动时，在交互 HTML 中同步更新两种语言的标注，并用英文 `?view=poster` 视图导出整页 PNG。
 

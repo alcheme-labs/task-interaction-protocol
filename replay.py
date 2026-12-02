@@ -12,6 +12,8 @@ import sys
 from collections import Counter
 from pathlib import Path
 
+from replay_context import SharedContext, check_context_profile, integer, is_ref
+
 
 MISSING = object()
 PORT_TYPES = {"text", "bool", "resultId", "factId"}
@@ -22,7 +24,7 @@ def only(obj, keys):
         raise ValueError(f"unsupported fields, expected a subset of {sorted(keys)}")
 
 
-def load_json(path):
+def load_json(path, integer_literals=False):
     def unique_members(pairs):
         obj = dict(pairs)
         if len(pairs) != len(obj):
@@ -32,13 +34,18 @@ def load_json(path):
     def invalid_number(value):
         raise ValueError(f"invalid JSON number in {path.name}: {value}")
 
+    def number(literal):
+        value = float(literal)
+        return int(value) if integer_literals and integer(value) else value
+
     return json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique_members,
-                      parse_constant=invalid_number)
+                      parse_constant=invalid_number, parse_float=number)
 
 
-def check_ports(declaration):
-    if not isinstance(declaration, dict) or any(t not in PORT_TYPES for t in declaration.values()):
-        raise ValueError(f"replay supports these port types: {sorted(PORT_TYPES)}")
+def check_ports(declaration, context_refs=False):
+    allowed = PORT_TYPES | {"ref"} if context_refs else PORT_TYPES
+    if not isinstance(declaration, dict) or any(t not in allowed for t in declaration.values()):
+        raise ValueError(f"replay supports these port types: {sorted(allowed)}")
 
 
 def check_mapping(value):
@@ -84,9 +91,17 @@ def check_exit(edge):
 
 def check_profile(doc):
     """Reject features which this offline consumer cannot faithfully simulate."""
-    only(doc, {"protocolVersion", "taskId", "goal", "roles", "distinctRoles", "sources", "start", "activities", "waits", "after"})
-    if doc["protocolVersion"] != "1.0" or doc.get("after"):
-        raise ValueError("replay requires protocol 1.0 and an empty after-hook set")
+    version = doc["protocolVersion"]
+    allowed = {"protocolVersion", "taskId", "goal", "roles", "distinctRoles", "sources", "start", "activities", "waits", "after"}
+    if version == "1.1":
+        allowed.add("sharedContext")
+        if "dispatchBudget" in doc:
+            raise ValueError("dispatchBudget requires a host capable of reserving and settling dispatch costs")
+        check_context_profile(doc)
+    only(doc, allowed)
+    if version not in ("1.0", "1.1") or doc.get("after"):
+        raise ValueError("replay requires protocol 1.0 or 1.1 and an empty after-hook set")
+    context_refs = version == "1.1" and "sharedContext" in doc
     only(doc["start"], {"input", "activity", "with"})
     check_ports(doc["start"]["input"])
     for binding in doc["start"].get("with", {}).values():
@@ -96,14 +111,14 @@ def check_profile(doc):
         only(node["execution"], {"kind", "instructions"})
         if node["execution"]["kind"] != "rule" or node.get("checks") or node.get("resourceUses"):
             raise ValueError("execution requires a method, check or resource provider outside the replay profile")
-        check_ports(node["input"])
+        check_ports(node["input"], context_refs)
         output = node["output"]
         if "variants" in output:
             only(output, {"variants"})
             for ports in output["variants"].values():
-                check_ports(ports)
+                check_ports(ports, context_refs)
         else:
-            check_ports(output)
+            check_ports(output, context_refs)
         routes = node["routes"]
         if not routes or set(routes[-1]) != {"default"}:
             raise ValueError("routes require a final default exit")
@@ -184,10 +199,14 @@ class Instance:
         self.last_wait = None
         self.visits = Counter()
         self.final = None
+        self.context = None
+        self.view_seq = 1
         entry = doc["start"]
         if not self.valid(entry["input"], start["input"]):
             raise ValueError("invalid fixture start input")
         self.start_input = start["input"].copy()
+        if "sharedContext" in doc:
+            self.context = SharedContext(doc["sharedContext"], self.start_input)
         self.open_work(entry["activity"], mapped(entry.get("with", {}), {"start": self.start_input}))
 
     def valid(self, ports, value):
@@ -206,6 +225,8 @@ class Instance:
                 continue
             if kind == "bool" and type(item) is bool:
                 continue
+            if kind == "ref" and self.context and is_ref(item):
+                continue
             if isinstance(item, str) and item.strip():
                 if kind == "text" or (kind == "resultId" and item in self.results) or (kind == "factId" and item in self.facts):
                     continue
@@ -218,6 +239,8 @@ class Instance:
         self.visits["OPEN", name] += 1
         self.phase, self.name, self.round = "OPEN", name, self.visits["OPEN", name]
         self.inputs, self.rework = inputs.copy(), rework
+        if self.context:
+            self.context.joined = self.context.membership(name, self.inputs)
 
     def state(self):
         if self.phase == "DONE":
@@ -226,15 +249,171 @@ class Instance:
             return "WAIT:" + self.name
         return f"OPEN:{self.name}:{self.round}"
 
-    def transition(self, edge, context):
+    def registration_receipt(self, actor, request_id):
+        if not self.context:
+            return None
+        prior = self.context.receipts.get((actor, request_id))
+        if prior:
+            origin = prior["work"][0]
+            if (self.bindings[self.doc["activities"][origin]["assignee"]] == actor
+                    and self.context.can_read(prior["ref"], origin, prior["inputs"], prior["joined"])):
+                return {"requestId": request_id, "ref": prior["ref"], "outcome": "registered"}
+        return None
+
+    def register_context(self, event):
+        only(event, {"op", "actor", "key", "entry", "businessKey", "value", "basis", "expectedVersion",
+                     "expectedViewSeq", "activity", "round"})
+        if self.context is None:
+            raise ValueError("registration requires a shared-context definition")
+        actor, request_key = event["actor"], event["key"]
+        if actor not in self.bindings.values():
+            return "NOT_VISIBLE", None
+        prior = self.context.receipts.get((actor, request_key))
+        previous = prior["work"] if prior else (self.name, self.round, self.view_seq)
+        work = (event.get("activity", previous[0]), event.get("round", previous[1]),
+                event.get("expectedViewSeq", previous[2]))
+        body = {k: event[k] for k in ("entry", "businessKey", "value", "basis", "expectedVersion") if k in event}
+        digest = digest_value([work, body])
+        if prior:
+            if self.registration_receipt(actor, request_key) is None:
+                return "NOT_VISIBLE", None
+            return ("registered", prior["ref"]) if prior["digest"] == digest else ("KEY_CONFLICT", None)
+        if self.phase != "OPEN" or work[:2] != (self.name, self.round):
+            return "STALE_WORK", None
+        if self.bindings[self.doc["activities"][self.name]["assignee"]] != actor:
+            return "FORBIDDEN", None
+        if not integer(work[2]) or work[2] != self.view_seq:
+            return "STALE_VIEW", None
+        basis = event.get("basis", [])
+        if not isinstance(basis, list) or ("expectedVersion" in event and event["expectedVersion"] is None):
+            return "rejected", None
+        outcome, ref = self.context.register(
+            self.name, self.inputs, event["entry"], event["businessKey"], event["value"], basis,
+            event.get("expectedVersion"), (actor, self.name, self.round))
+        if ref:
+            self.context.receipts[actor, request_key] = {"work": work, "inputs": self.inputs,
+                                                        "digest": digest, "ref": ref, "joined": self.context.joined}
+        return outcome, ref
+
+    @staticmethod
+    def ports_for(declaration, values):
+        if isinstance(declaration.get("variants"), dict):
+            return declaration["variants"][values["kind"]]
+        return declaration
+
+    def can_deliver(self, kind, value, activity, inputs, joined, prospective=None):
+        # Resolve declared ports, never interpret an arbitrary string as a result identifier.
+        pending = [(kind, value)]
+        seen = set()
+        while pending:
+            kind, value = pending.pop()
+            if kind == "ref":
+                if not self.context.can_use(value, activity, inputs, joined):
+                    return False
+            elif kind in ("resultId", "factId") and (kind, value) not in seen:
+                seen.add((kind, value))
+                record = (prospective or {}).get((kind, value))
+                if kind == "resultId":
+                    record = record or self.results.get(value)
+                    if record is None:
+                        return False
+                    body = record["output"]
+                    types = self.ports_for(self.doc["activities"][record["activity"]]["output"], body)
+                else:
+                    record = record or self.facts.get(value)
+                    if record is None:
+                        return False
+                    body = record["fact"]
+                    types = self.doc["waits"][record["wait"]]["fact"]
+                pending.extend((t, body[k.removesuffix("?")]) for k, t in types.items()
+                               if k.removesuffix("?") in body)
+        return True
+
+    def visible_values(self, declaration, values):
+        if not self.context:
+            return values.copy()
+        ports = self.ports_for(declaration, values)
+        visible = values.copy()
+        for port, kind in ports.items():
+            key = port.removesuffix("?")
+            if key in values and not self.can_deliver(kind, values[key], self.name, self.inputs, self.context.joined):
+                del visible[key]
+        return visible
+
+    def read_work(self, actor, request_id=None):
+        if actor not in self.bindings.values():
+            return "NOT_VISIBLE", {}
+        view = {}
+        if request_id is not None:
+            receipt = self.registration_receipt(actor, request_id)
+            if receipt:
+                view["contextReceipt"] = receipt
+        if self.phase != "OPEN" or actor != self.bindings[self.doc["activities"][self.name]["assignee"]]:
+            return "progress", view
+        view["inputSchema"] = self.doc["activities"][self.name]["input"]
+        view["input"] = self.visible_values(view["inputSchema"], self.inputs)
+        if self.context:
+            results = {view["input"][k.removesuffix("?")] for k, t in view["inputSchema"].items()
+                       if t == "resultId" and k.removesuffix("?") in view["input"]}
+            view.update(self.context.project(self.name, view["input"], actor, results))
+        return "work", view
+
+    def prepare_delivery(self, edge, context, prospective=None, from_signal=False):
+        """Validate and project the actual successor before accepting its predecessor."""
         if "next" in edge:
-            self.open_work(edge["next"], mapped(edge.get("with", {}), context))
+            destination = edge["next"]
+            sources = edge.get("with", {})
+            inputs = mapped(sources, context)
+            rework = None
         elif "return" in edge:
-            origin, original_input, baseline = self.results[read(edge["base"], context)]
+            destination = edge["return"]
+            base = read(edge["base"], context)
+            original = (prospective or {}).get(("resultId", base)) or self.results.get(base)
             reason = read(edge["reason"], context)
-            if origin != edge["return"] or not isinstance(reason, str) or not reason.strip():
-                raise ValueError("rework requires a result from the target activity and a reason")
-            self.open_work(origin, original_input, (baseline, set(edge["edit"])))
+            if not original or original["activity"] != destination or not isinstance(reason, str) or not reason.strip():
+                if not self.context:
+                    raise ValueError("rework requires a result from the target activity and a reason")
+                if from_signal:
+                    return "not_matched(invalidated)", None
+                field = edge["base"] if not original or original["activity"] != destination else edge["reason"]
+                from_candidate = field == "result" or isinstance(field, str) and field.startswith("out.")
+                return ("rejected" if from_candidate else "invalidated"), None
+            inputs = original["input"].copy()
+            sources = {key: edge["base"] for key in inputs}
+            rework = (original["output"], set(edge["edit"]))
+        else:
+            return None, None
+        if self.context:
+            ports = self.doc["activities"][destination]["input"]
+            joined = self.context.membership(destination, inputs)
+            for declaration, kind in ports.items():
+                key = declaration.removesuffix("?")
+                if key not in inputs:
+                    if declaration.endswith("?"):
+                        continue
+                    return ("not_matched(invalidated)" if from_signal else "invalidated"), None
+                if self.can_deliver(kind, inputs[key], destination, inputs, joined, prospective):
+                    continue
+                if declaration.endswith("?"):
+                    del inputs[key]
+                    continue
+                source = sources.get(key)
+                if from_signal:
+                    return "not_matched(invalidated)", None
+                if source == "result" or isinstance(source, str) and source.startswith("out."):
+                    return "rejected", None
+                return "invalidated", None
+            if rework is not None:
+                baseline = rework[0]
+                types = self.ports_for(self.doc["activities"][destination]["output"], baseline)
+                if any(not self.can_deliver(t, baseline[k.removesuffix("?")], destination, inputs, joined, prospective)
+                       for k, t in types.items() if k.removesuffix("?") in baseline):
+                    return "invalidated", None
+        return None, (destination, inputs, rework)
+
+    def transition(self, edge, context, delivery=None):
+        if "next" in edge or "return" in edge:
+            self.open_work(*delivery)
         elif "wait" in edge:
             name = edge["wait"]
             spec = self.doc["waits"][name]
@@ -247,45 +426,88 @@ class Instance:
             self.waits[self.last_wait] = {"subject": subject, "context": context.copy(), "version": -1,
                                           "fact": None, "consumed": False}
         else:
-            self.final = self.results[read(edge["end"], context)][2]
+            self.final = self.results[read(edge["end"], context)]["output"]
             self.phase = "DONE"
 
     def submit(self, event):
-        only(event, {"op", "actor", "key", "output", "activity", "round"})
-        key = (event["actor"], event["key"])
-        if event["actor"] not in self.bindings.values():
+        version_11 = self.doc["protocolVersion"] == "1.1"
+        keys = {"op", "actor", "key", "output", "activity", "round"}
+        if version_11:
+            keys.add("expectedViewSeq")
+        if self.context:
+            keys.add("basis")
+        only(event, keys)
+        actor = event["actor"]
+        key = (actor, event["key"])
+        if actor not in self.bindings.values():
             return "NOT_VISIBLE"
         prior = self.submissions.get(key)
         implicit_target = prior[0] if prior else (self.name, self.round)
         target = (event.get("activity", implicit_target[0]), event.get("round", implicit_target[1]))
-        payload = digest_value([target, event["output"]])
+        seq = event.get("expectedViewSeq", prior[3] if prior else self.view_seq)
+        envelope = [target, event["output"]]
+        if version_11:
+            envelope.append(seq)
+        if "basis" in event:
+            envelope.append(event["basis"])
+        payload = digest_value(envelope)
         if prior:
             return prior[2] if payload == prior[1] else "KEY_CONFLICT"
         if self.phase != "OPEN" or target != (self.name, self.round):
             return "STALE_WORK"
         node = self.doc["activities"][self.name]
-        if event["actor"] != self.bindings[node["assignee"]]:
+        if actor != self.bindings[node["assignee"]]:
             return "FORBIDDEN"
-        self.submissions[key] = (target, payload, "rejected")
+        if version_11 and (not integer(seq) or seq != self.view_seq):
+            return "STALE_VIEW"
+
+        def finish(outcome):
+            self.submissions[key] = (target, payload, outcome, seq)
+            self.view_seq += 1
+            return outcome
+
         output = event["output"]
         if self.rework and isinstance(output, dict):
             baseline, editable = self.rework
             if any(k not in editable and not equal(baseline.get(k, MISSING), v) for k, v in output.items()):
-                return "rejected"
+                return finish("rejected")
             output = {**baseline, **output}
+        basis = event.get("basis", [])
+        inputs = self.visible_values(node["input"], self.inputs)
+        if self.context:
+            if not isinstance(basis, list) or not all(is_ref(ref) for ref in basis):
+                return finish("rejected")
+            if any(port not in inputs for port in node["input"] if not port.endswith("?")):
+                return "NOT_VISIBLE"
         if not self.valid(node["output"], output):
-            return "rejected"
+            return finish("rejected")
+        if self.context and (len(self.visible_values(node["output"], output)) != len(output)
+                             or any(not self.context.can_use(ref, self.name, self.inputs) for ref in basis)):
+            return "NOT_VISIBLE"
         result_id = f"R{len(self.results) + 1}"
-        self.results[result_id] = (self.name, self.inputs, output)
-        context = {"start": self.start_input, "in": self.inputs, "out": output, "result": result_id}
-        edge = node["routes"][-1]["default"]
-        for route in node["routes"][:-1]:
+        context = {"start": self.start_input, "in": inputs, "out": output, "result": result_id}
+        index = len(node["routes"]) - 1
+        edge = node["routes"][index]["default"]
+        for i, route in enumerate(node["routes"][:-1]):
             if matches(route["when"], context):
-                edge = route["exit"]
+                index, edge = i, route["exit"]
                 break
-        self.transition(edge, context)
-        self.submissions[key] = (target, payload, "accepted")
-        return "accepted"
+        closes = []
+        if self.context:
+            failure, closes = self.context.settlement(self.name, self.inputs, index, context,
+                                                       (actor, self.name, self.round))
+            if failure:
+                return finish(failure) if failure == "rejected" else failure
+        result = {"activity": self.name, "round": self.round, "input": self.inputs,
+                  "output": output, "basis": tuple(basis)}
+        failure, delivery = self.prepare_delivery(edge, context, {("resultId", result_id): result})
+        if failure:
+            return finish(failure)
+        self.results[result_id] = result
+        self.transition(edge, context, delivery)
+        if closes:
+            self.context.close(closes, result_id, actor)
+        return finish("accepted")
 
     def signal(self, event):
         only(event, {"op", "source", "key", "subject", "version", "fact", "wait", "round"})
@@ -316,30 +538,109 @@ class Instance:
         else:
             row["version"], row["fact"] = version, fact
             fact_id = f"F{len(self.facts) + 1}"
-            self.facts[fact_id] = fact
+            fact_record = {"wait": target[0], "fact": fact}
+            self.facts[fact_id] = fact_record
             context = {**row["context"], "fact": fact, "factId": fact_id}
             outcome = "not_matched(condition)"
             if matches(wait["when"], context):
-                self.transition(wait["resume"], context)
-                row["consumed"] = True
-                outcome = "resumed"
+                failure, delivery = self.prepare_delivery(wait["resume"], context,
+                                                          {("factId", fact_id): fact_record}, from_signal=True)
+                if failure:
+                    outcome = failure
+                else:
+                    self.transition(wait["resume"], context, delivery)
+                    self.view_seq += 1
+                    row["consumed"] = True
+                    outcome = "resumed"
         self.signals[key] = (payload, outcome)
         return outcome
+
+
+def expand_fixture_refs(value, aliases):
+    if isinstance(value, list):
+        return [expand_fixture_refs(part, aliases) for part in value]
+    if not isinstance(value, dict):
+        return value
+    if "$context" not in value:
+        return {k: expand_fixture_refs(v, aliases) for k, v in value.items()}
+    only(value, {"$context", "version"})
+    alias = value["$context"]
+    if not isinstance(alias, str) or alias not in aliases:
+        raise ValueError(f"unknown fixture context alias: {alias!r}")
+    ref = aliases[alias].copy()
+    if "version" in value:
+        ref["version"] = value["version"]
+    return ref
+
+
+def matches_rows(expected, rows):
+    if not isinstance(expected, list) or len(expected) != len(rows):
+        return False
+    if not expected:
+        return True
+    pattern = expected[0]
+    if not isinstance(pattern, dict):
+        return False
+    for index, row in enumerate(rows):
+        def matches_field(key, value):
+            if value is None and key in ("source", "settledBy"):
+                return key not in row
+            return key in row and equal(value, row[key])
+
+        if all(matches_field(k, v) for k, v in pattern.items()):
+            if matches_rows(expected[1:], rows[:index] + rows[index+1:]):
+                return True
+    return False
+
+
+def check_work_view(expected, actual):
+    only(expected, {"input", "inputSchema", "actions", "items", "pinned", "contextReceipt"})
+    for key, value in expected.items():
+        if key in ("input", "inputSchema"):
+            matched = equal(value, actual.get(key, {}))
+        elif key == "contextReceipt":
+            matched = equal(value, actual.get(key))
+        elif key == "actions":
+            matched = isinstance(value, list) and sorted(value) == sorted(actual.get(key, []))
+        else:
+            matched = matches_rows(value, actual.get(key, []))
+        if not matched:
+            raise ValueError(f"getWork {key} mismatch: expected {value!r}, observed {actual.get(key)!r}")
 
 
 def replay(doc, case):
     run = Instance(doc, case["start"])
     states = [run.state()]
     outcomes = []
-    for event in case["events"]:
+    aliases = {}
+    for raw in case["events"]:
+        event = expand_fixture_refs(raw, aliases) if run.context else raw
         if not isinstance(event.get("key"), str) or not event["key"].strip():
             raise ValueError("fixture event requires a nonempty key")
-        if "round" in event and (type(event["round"]) is not int or event["round"] < 1):
-            raise ValueError("fixture target round must be a positive integer")
+        if "round" in event:
+            valid_round = integer(event["round"]) if doc["protocolVersion"] == "1.1" else type(event["round"]) is int
+            if not valid_round or event["round"] < 1:
+                raise ValueError("fixture target round must be a positive integer")
         if event["op"] == "submit":
             outcomes.append(run.submit(event))
         elif event["op"] == "signal":
             outcomes.append(run.signal(event))
+        elif event["op"] == "registerContext" and run.context:
+            alias = event.pop("as", None)
+            outcome, ref = run.register_context(event)
+            if ref and alias is not None:
+                if not isinstance(alias, str) or not alias.strip() or (alias in aliases and aliases[alias] != ref):
+                    raise ValueError("fixture alias must identify one exact context revision")
+                aliases[alias] = ref
+            outcomes.append(outcome)
+        elif event["op"] == "getWork" and doc["protocolVersion"] == "1.1":
+            only(event, {"op", "actor", "key", "requestId", "expectWork"})
+            request_id = event.get("requestId")
+            if "requestId" in event and (not isinstance(request_id, str) or not request_id.strip()):
+                raise ValueError("receipt lookup requires a nonempty registration request id")
+            outcome, view = run.read_work(event["actor"], request_id)
+            check_work_view(event.get("expectWork", {}), view)
+            outcomes.append(outcome)
         else:
             raise ValueError(f"unsupported fixture operation: {event['op']}")
         states.append(run.state())
@@ -354,8 +655,13 @@ def first_work(doc, case):
     run = Instance(doc, case["start"])
     node = doc["activities"][run.name]
     role = node["assignee"]
-    return {"name": case["name"], "role": role, "actor": run.bindings[role],
-            "goal": node["goal"], "input": run.inputs, "output": node["output"]}
+    result = {"name": case["name"], "role": role, "actor": run.bindings[role],
+              "goal": node["goal"], "input": run.inputs, "output": node["output"]}
+    if run.context:
+        _, visible = run.read_work(run.bindings[role])
+        result["input"] = visible["input"]
+        result["context"] = {key: visible[key] for key in ("items", "pinned", "actions") if key in visible}
+    return result
 
 
 def main():
@@ -368,7 +674,7 @@ def main():
     try:
         doc = load_json(args.definition)
         check_profile(doc)
-        vector_set = load_json(args.vectors)
+        vector_set = load_json(args.vectors, integer_literals=doc["protocolVersion"] == "1.1")
         observe = first_work if args.first_work else replay
         results = [observe(doc, case) for case in vector_set["cases"]]
         print(json.dumps(results, ensure_ascii=False, indent=2))

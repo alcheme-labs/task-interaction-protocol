@@ -13,6 +13,7 @@ import sys
 
 
 SCHEMA = Path(__file__).with_name("definition.schema.json")
+SCHEMAS = {"1.0": SCHEMA, "1.1": SCHEMA.parent / "versions" / "1.1" / SCHEMA.name}
 VALUE_TYPES = ("text", "bool")
 ID_TYPES = ("resultId", "factId")
 SOURCES = {
@@ -71,21 +72,30 @@ def load_document(path):
         raise Problem("INVALID_JSON", str(error), (), fix="Supply a UTF-8 JSON document with unique object keys.") from error
 
 
-def schema_validator():
+def schema_validator(version):
     try:
         from jsonschema import Draft202012Validator
         from jsonschema.exceptions import SchemaError
-        from referencing import Registry
+        from referencing import Registry, Resource
     except ModuleNotFoundError as error:
         raise Problem("SCHEMA_UNAVAILABLE", "The local Python environment lacks jsonschema.",
                       fix="Run python -m pip install jsonschema in the local virtual environment.") from error
 
+    registry = Registry()
+    definitions = {}
     try:
-        schema = decode(SCHEMA.read_text(encoding="utf-8"))
-        Draft202012Validator.check_schema(schema)
+        # The versioned schema reuses the 1.0 vocabulary. Supply both resources
+        # by retrieval URI so validation never consults a remote resolver.
+        for path in dict.fromkeys((SCHEMA, SCHEMAS[version])):
+            schema = decode(path.read_text(encoding="utf-8"))
+            uri = path.resolve().as_uri()
+            schema.setdefault("$id", uri)
+            Draft202012Validator.check_schema(schema)
+            registry = registry.with_resource(uri, Resource.from_contents(schema))
+            definitions.update(schema["$defs"])
     except (OSError, ValueError, SchemaError) as error:
-        raise Problem("SCHEMA_UNAVAILABLE", f"Cannot load {SCHEMA.name}. {error}") from error
-    return Draft202012Validator(schema, registry=Registry())
+        raise Problem("SCHEMA_UNAVAILABLE", f"Cannot load {path}. {error}") from error
+    return Draft202012Validator(schema, registry=registry), definitions
 
 
 @dataclass(frozen=True)
@@ -94,9 +104,9 @@ class Port:
     optional: bool = False
 
 
-def ports(items, path, allow_ids=False):
+def ports(items, path, allow_ids=False, allow_refs=False):
     result = {}
-    available = VALUE_TYPES + ID_TYPES if allow_ids else VALUE_TYPES
+    available = VALUE_TYPES + (ID_TYPES if allow_ids else ()) + (("ref",) if allow_refs else ())
     for name, kind in items.items():
         key = name.removesuffix("?")
         if key in result:
@@ -154,9 +164,12 @@ class Definition:
         self.roles = set(document["roles"])
         self.activities = document["activities"]
         self.waits = document.get("waits", {})
+        self.context = document.get("sharedContext")
+        self.settlements = {}
         self.start_scope = fields("start", ports(document["start"]["input"], ("start", "input")))
         self.inputs = {
-            name: ports(activity["input"], ("activities", name, "input"), allow_ids=True)
+            name: ports(activity["input"], ("activities", name, "input"),
+                        allow_ids=True, allow_refs=self.context is not None)
             for name, activity in self.activities.items()
         }
         self.graph = defaultdict(set)
@@ -199,7 +212,11 @@ class Definition:
         guard_value(wait["when"], facts, "fact", wait_path + ("when",))
         return wait["resume"], {**scope, **facts, "factId": Port("factId")}, wait_path + ("resume",)
 
-    def exit(self, source, route, scope, path):
+    def exit(self, source, index, route, scope, path):
+        settlement = self.settlements.get((source, index))
+        if settlement is not None:
+            selector, selector_path = settlement
+            require_value(scope, selector, Port("ref"), selector_path)
         if "wait" in route:
             route, scope, path = self.wait(route["wait"], scope, path)
         if "next" in route:
@@ -245,7 +262,7 @@ class Definition:
         for kind, values in (variants or {None: output}).items():
             output_path = path + ("output",) if kind is None else path + ("output", "variants", kind)
             scope = {**self.start_scope, **fields("in", self.inputs[name]), "result": Port("resultId"),
-                     **fields("out", ports(values, output_path))}
+                     **fields("out", ports(values, output_path, allow_refs=self.context is not None))}
             if kind is not None:
                 if "out.kind" in scope:
                     invalid(output_path + ("kind",), "A variant's kind is set by its declaration.")
@@ -254,7 +271,7 @@ class Definition:
             for i, route in enumerate(routes):
                 route_path = path + ("routes", i)
                 if "default" in route:
-                    self.exit(name, route["default"], scope, route_path + ("default",))
+                    self.exit(name, i, route["default"], scope, route_path + ("default",))
                     used_routes.add(i)
                     break
                 expression, literal = guard_value(route["when"], scope, "out", route_path + ("when",))
@@ -265,7 +282,7 @@ class Definition:
                         continue
                 if literal in excluded[expression]:
                     continue
-                self.exit(name, route["exit"], scope, route_path + ("exit",))
+                self.exit(name, i, route["exit"], scope, route_path + ("exit",))
                 used_routes.add(i)
                 excluded[expression].add(literal)
                 if (kind is not None and expression == "out.kind") or excluded[expression] == {True, False}:
@@ -329,6 +346,90 @@ class Definition:
             if name not in self.used_waits:
                 invalid(("waits", name), "Wait is unreachable from an activity route.")
 
+    def verify_scopes(self, scopes):
+        root = ("sharedContext", "scopes")
+        for name, rule in scopes.items():
+            parent = rule["parent"]
+            if parent != "$root" and parent not in scopes:
+                invalid(root + (name, "parent"), f"Unknown parent scope {parent!r}.")
+            if rule["subject"].startswith("start."):
+                require_value(self.start_scope, rule["subject"], Port("text"), root + (name, "subject"))
+
+        resolved = {"$root"}
+        for name in scopes:
+            chain = set()
+            current = name
+            while current not in resolved:
+                if current in chain:
+                    invalid(root + (current, "parent"), "Scope parents must lead to $root without a cycle.")
+                chain.add(current)
+                current = scopes[current]["parent"]
+            resolved.update(chain)
+
+    def verify_settlement(self, name, rule, path, entries, readable):
+        entry = rule["entry"]
+        if entry not in readable or entries[entry]["kind"] != "issue":
+            invalid(path + ("entry",), "Settlement requires a declared issue entry granted in read.")
+        routes = self.activities[name]["routes"]
+        index = int(rule["route"])
+        if index >= len(routes):
+            invalid(path + ("route",), f"No route at index {index} in activity {name!r}.")
+        if (name, index) in self.settlements:
+            invalid(path + ("route",), "Each activity route may select at most one issue to settle.")
+        route = routes[index]
+        edge = route.get("default", route.get("exit"))
+        wait = edge.get("wait")
+        if rule["at"] == "accept" and wait is not None:
+            invalid(path + ("at",), "Accept settlement requires a route without a wait.")
+        if rule["at"] == "resume" and self.waits.get(wait, {}).get("mode") != "request":
+            invalid(path + ("at",), "Resume settlement requires a route entering a declared request-mode wait.")
+        # activity() visits each variant that can actually take this route.
+        self.settlements[name, index] = (rule["from"], path + ("from",))
+
+    def verify_shared_context(self):
+        scopes = self.context["scopes"]
+        entries = self.context["entries"]
+        self.verify_scopes(scopes)
+        for name, entry in entries.items():
+            path = ("sharedContext", "entries", name)
+            if entry["scope"] != "$root" and entry["scope"] not in scopes:
+                invalid(path + ("scope",), f"Unknown entry scope {entry['scope']!r}.")
+            if "initial" in entry:
+                require_value(self.start_scope, entry["initial"]["from"], Port(entry["valueType"]),
+                              path + ("initial", "from"))
+
+        for name, grant in self.context["activities"].items():
+            path = ("sharedContext", "activities", name)
+            if name not in self.activities:
+                invalid(path, f"Unknown granted activity {name!r}.")
+            used_scopes = set()
+            for i, scope in enumerate(grant.get("open", [])):
+                if scope not in scopes:
+                    invalid(path + ("open", i), f"Unknown child scope {scope!r}.")
+                used_scopes.add(scope)
+            readable = set(grant.get("read", []))
+            for i, entry in enumerate(grant.get("read", [])):
+                if entry not in entries:
+                    invalid(path + ("read", i), f"Unknown entry {entry!r}.")
+                used_scopes.add(entries[entry]["scope"])
+            for i, entry in enumerate(grant.get("register", [])):
+                if entry not in readable:
+                    invalid(path + ("register", i), "An entry granted for registration must also appear in read.")
+            for i, rule in enumerate(grant.get("settle", [])):
+                self.verify_settlement(name, rule, path + ("settle", i), entries, readable)
+
+            available = {**self.start_scope, **fields("in", self.inputs[name])}
+            resolved = {"$root"}
+            for scope in sorted(used_scopes):
+                while scope not in resolved:
+                    rule = scopes[scope]
+                    subject = rule["subject"]
+                    if subject not in available or available[subject] != Port("text"):
+                        invalid(("sharedContext", "scopes", scope, "subject"),
+                                f"Activity {name!r} needs {subject!r} as a required text port to resolve this scope.")
+                    resolved.add(scope)
+                    scope = rule["parent"]
+
     def validate(self):
         document = self.document
         if "\x00" in document["taskId"]:
@@ -350,6 +451,13 @@ class Definition:
         for i, source in enumerate(document.get("sources", [])):
             if source not in SOURCES:
                 unsupported(("sources", i), f"Source {source!r} has no verified local fixture contract.")
+        if self.context is not None:
+            self.verify_shared_context()
+        if "dispatchBudget" in document:
+            budget = document["dispatchBudget"]
+            if budget["maxPerDispatch"] > budget["limit"]:
+                invalid(("dispatchBudget", "maxPerDispatch"), "A dispatch cannot reserve more than the task budget.")
+            unsupported(("dispatchBudget",), "Local fixtures cannot enforce reservations and reconcile actual spend.")
         start = document["start"]
         self.next(None, start["activity"], start.get("with", {}), self.start_scope, ("start",))
         for name, activity in self.activities.items():
@@ -359,8 +467,7 @@ class Definition:
 
 
 def selected_branches(error, definitions):
-    branches = [definitions[branch["$ref"].removeprefix("#/$defs/")]
-                if branch.get("$ref", "").startswith("#/$defs/") else branch
+    branches = [definitions.get(branch.get("$ref", "").partition("#/$defs/")[2], branch)
                 for branch in error.validator_value]
     tagged = [i for i, branch in enumerate(branches)
               if any("const" in rule and key in error.instance and error.instance[key] == rule["const"]
@@ -374,10 +481,9 @@ def selected_branches(error, definitions):
     return {indices[0] for key, indices in owners.items() if key in error.instance and len(indices) == 1}
 
 
-def schema_problem(error, validator):
+def schema_problem(error, validator, definitions, schema_file):
     from jsonschema.exceptions import best_match
 
-    definitions = validator.schema["$defs"]
     while error.validator == "oneOf" and error.context and isinstance(error.instance, dict):
         selected = selected_branches(error, definitions)
         if not selected:
@@ -390,7 +496,7 @@ def schema_problem(error, validator):
     error = best_match([error])
     path = tuple(error.absolute_path)
     message = error.message
-    fix = f"Check the required shape at path in {SCHEMA.name}, then run validate again."
+    fix = f"Check the required shape at path in {schema_file}, then run validate again."
 
     # Strings in a map may fail both the reference and literal forms. Inspect
     # the reference constraint to explain why that phase cannot read the fact.
@@ -410,18 +516,21 @@ def schema_problem(error, validator):
         if path:
             path += (missing,)
         message = f"Required field {missing!r} is missing."
-        fix = f"Add {missing!r} with the shape described in {SCHEMA.name}."
+        fix = f"Add {missing!r} with the shape described in {schema_file}."
     elif error.validator == "additionalProperties" and "patternProperties" not in error.schema:
         unknown = sorted(error.instance.keys() - error.schema.get("properties", {}).keys())
         if unknown:
             path += (unknown[0],)
             message = f"Field {unknown[0]!r} is unavailable in this form."
-            fix = f"Use the corresponding declared field from {SCHEMA.name} if this setting is required."
+            fix = f"Use the corresponding declared field from {schema_file} if this setting is required."
     invalid(path, message, fix)
 
 
 def validate(document):
-    validator = schema_validator()
+    version = document.get("protocolVersion", "1.0") if isinstance(document, dict) else "1.0"
+    if not isinstance(version, str) or version not in SCHEMAS:
+        invalid(("protocolVersion",), "Choose a supported protocolVersion: " + ", ".join(SCHEMAS) + ".")
+    validator, definitions = schema_validator(version)
     from referencing.exceptions import Unresolvable
 
     try:
@@ -429,7 +538,7 @@ def validate(document):
     except Unresolvable as unavailable:
         raise Problem("SCHEMA_UNAVAILABLE", "The authoring schema must resolve from the local file.") from unavailable
     if error is not None:
-        schema_problem(error, validator)
+        schema_problem(error, validator, definitions, str(SCHEMAS[version].relative_to(SCHEMA.parent)))
     Definition(document).validate()
 
 
@@ -497,14 +606,16 @@ def read(db_path, reference):
     return {"ok": True, "definition": reference, "document": document}
 
 
-def describe():
-    return {
+def describe(version="1.0"):
+    result = {
         "ok": True,
-        "protocolVersion": "1.0",
+        "protocolVersion": version,
+        "protocolVersions": list(SCHEMAS),
+        "capabilities": ["roles.distinct", "wait.observe.state"],
         "scope": "Single-owner local SQLite definition registration. No task starts or external calls.",
-        "schemaFile": SCHEMA.name,
+        "schemaFile": str(SCHEMAS[version].relative_to(SCHEMA.parent)),
         "commands": {
-            "describe": "python author.py describe",
+            "describe": "python author.py describe" if version == "1.0" else f"python author.py describe --protocol-version {version}",
             "validate": "python author.py validate FILE",
             "publish": "python author.py publish FILE --db DB --request-id K [--base REF]",
             "read": "python author.py read REF --db DB",
@@ -528,6 +639,19 @@ def describe():
         "registration": "Omit --base on first registration. Reuse the request ID with the same document and base after an uncertain response. To revise, use a new request ID and the current definition as --base.",
         "readResult": "Use document from the read response to recover the exact definition object.",
     }
+    if version == "1.1":
+        result["capabilities"].append("sharedContext")
+        profile = result["profile"]
+        profile["portTypes"]["activityContextReferences"] = ["ref"]
+        profile["sharedContext"] = {
+            "scope": "One task instance with a root and named child scopes bound to required text subjects.",
+            "entries": ["evidence", "value", "issue"],
+            "grants": ["open", "read", "register", "settle"],
+            "settlementPhases": ["accept"],
+            "refs": "With sharedContext declared, activity inputs and outputs may carry local versioned context refs.",
+        }
+        profile["unavailable"].extend(["external resource authority", "settlement on request-wait resume", "dispatchBudget"])
+    return result
 
 
 class Parser(argparse.ArgumentParser):
@@ -538,7 +662,7 @@ class Parser(argparse.ArgumentParser):
 def main():
     parser = Parser(description=__doc__)
     actions = parser.add_subparsers(dest="command", required=True)
-    actions.add_parser("describe")
+    actions.add_parser("describe").add_argument("--protocol-version", choices=list(SCHEMAS), default="1.0")
     actions.add_parser("validate").add_argument("file", type=Path)
     writer = actions.add_parser("publish")
     writer.add_argument("file", type=Path)
@@ -551,7 +675,7 @@ def main():
     try:
         args = parser.parse_args()
         if args.command == "describe":
-            result = describe()
+            result = describe(args.protocol_version)
         elif args.command == "read":
             result = read(args.db, args.reference)
         else:

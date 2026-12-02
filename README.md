@@ -1,12 +1,17 @@
-# Task Interaction Protocol 1.0
+# Task Interaction Protocol 1.1 (draft)
 
 English · [简体中文](README.zh-CN.md)
 
 A task definition says who owes a deliverable, what counts as acceptance, and where the work goes next. A task service registers the definition and records each submission, decision and handoff. People and agents use the same authorized operations. Implementers choose the language, database, transport and model.
 
-For example, a writer submits a conclusion and says whether it needs external confirmation. If it does, the service waits for a trusted source. A reviewer can send the conclusion back with a reason or accept it as the final deliverable. This is a runnable definition with two activities, one conditional wait and an end route. [Task JSON](examples/en/review.task.json) · [Definition schema](definition.schema.json) · [Message schema](messages.schema.json)
+The 1.1 draft lets a work item pass the exact evidence, shared value or open question its successor needs. In a paper task, the first assignee records a disputed reading from Figure 1. The next assignee opens their own work item, follows the reference to that report and submits a finding. The runtime checks the evidence required by the task and records which result closed the question. Tasks define their roles and routes. [Shared context rules and diagrams](docs/shared-context.md) · [1.1 host acceptance cases](docs/protocol-and-runtime-boundaries.md#shared-context-tests)
 
-[Run the local example](#local-walkthrough) · [Integrate the protocol](#integration) · [Detailed design and acceptance cases](docs/protocol-and-runtime-boundaries.md)
+| Protocol version | Task to try | Definition and message formats |
+| --- | --- | --- |
+| **1.1 draft** | [Hand off an open question](examples/1.1/en/shared-context.task.json) · [Replay vectors](examples/1.1/en/conformance.json) | [Definition](versions/1.1/definition.schema.json) · [Messages](versions/1.1/messages.schema.json) |
+| **1.0** | [Submit a conclusion, wait for confirmation or return it for review](examples/en/review.task.json) · [Replay vectors](examples/en/conformance.json) | [Definition](definition.schema.json) · [Messages](messages.schema.json) |
+
+[Run both versions locally](#local-walkthrough) · [Integrate the protocol](#integration) · [Core design and acceptance cases](docs/protocol-and-runtime-boundaries.md)
 
 <details>
 <summary>View the protocol diagram</summary>
@@ -25,7 +30,7 @@ Presentation belongs to the application. `readDefinition` returns registered req
 
 Give your coding agent the integration Skill and access to this checkout. It guides the agent from an existing task or assignment through registration, authorized work, submission and readback in your application. For example, ask “Use `$task-protocol-integration` to connect our existing review queue. Show me how the reviewer retrieves the accepted revision after a restart.” [English Skill](skills/task-protocol-integration/SKILL.md) · [中文译文](skills/task-protocol-integration/SKILL.zh-CN.md)
 
-For Codex, run these commands from the root of the **application you are integrating**. They clone the protocol next to the application and link the Skill to its matching schemas, examples and replay tools. If you already have a checkout, set `protocol_dir` to its absolute path and start at `mkdir`. You can also give an agent the path to `SKILL.md` directly.
+For Codex, run these commands from the root of the **application you are integrating**. The clone retrieves the published default branch. For the 1.1 draft, set `protocol_dir` to the absolute path of the checkout that contains `versions/1.1` and start at `mkdir`. The link gives the Skill access to its matching schemas, examples and replay tools. You can also give an agent the path to `SKILL.md` directly.
 
 ```sh
 protocol_dir="$(dirname "$(pwd -P)")/task-interaction-protocol"
@@ -77,7 +82,7 @@ The agent can generate role and field names, sequential links and default rule i
 
 ## 2. Portable definitions and execution rules
 
-A definition is UTF-8 JSON. Object keys must be unique and array order is significant. YAML can present the same JSON tree. `protocolVersion:"1.0"` identifies the format, `taskId` the logical task, and the root `goal` the intended final deliverable. `review-note@1` is an immutable revision assigned by a registry. `instanceId` identifies one launch. A second host importing the same file can assign its own revision ID.
+A definition is UTF-8 JSON. Object keys must be unique and array order is significant. YAML can present the same JSON tree. `protocolVersion` selects the exact format (`"1.0"` or `"1.1"`), `taskId` the logical task, and the root `goal` the intended final deliverable. `review-note@1` is an immutable revision assigned by a registry. `instanceId` identifies one launch. A second host importing the same file can assign its own revision ID.
 
 | Definition element | Rules |
 | --- | --- |
@@ -88,6 +93,8 @@ A definition is UTF-8 JSON. Object keys must be unique and array order is signif
 | `routes` | `eq` compares values of the same type. The first matching rule wins, with exactly one default at the end. `next` opens a round, `return` pins the result, scope and reason for rework, `wait` saves a continuation, and `end` selects an accepted result of this instance. Every reachable activity must have a path to an end. |
 | `checks`, `waits`, `after` | Required checks belong to a candidate attempt. A wait stores its source, subject, correlated request or starting cursor, condition and continuation mapping. The source delivers facts. Post-commit subscribers deduplicate notifications and other effects by stable event identity. |
 | Materials | `ref` identifies a rereadable version, `resultId` an accepted output, and `factId` a fact admitted for this wait. Read the body for this purpose, principal and version. Hosts sharing a document must resolve the same original and registration scope. For a whole-document replacement the content owner compares the write baseline and preserves the candidate on conflict. |
+| `sharedContext` (1.1, optional) | Declare the scopes, kinds of entries and operations each activity can use. The runtime binds each grant to actual work and current authorization. A versioned reference can travel through the existing output and input mapping. |
+| `dispatchBudget` (1.1, optional) | Declare a task-wide limit and a maximum reservation per dispatch. Declaring it requires host support for counting in-flight work before dispatch. |
 
 **Publication checks.** Validate the entry and roles, the types on each edge, the values available along that path, and the activities that own the final deliverable and rework baseline. `out.reason` is available only in variants that declare it. `factId` is available only when resuming the corresponding wait. The catalog must resolve method versions, uses, sources and required capabilities. Each host declares supported versions and capabilities and reports a specific diagnostic for any version, field or requirement it cannot interpret.
 
@@ -101,7 +108,7 @@ A definition is UTF-8 JSON. Object keys must be unique and array order is signif
 
 ## 3. Agent tools and handoff messages
 
-A request carries `protocolVersion`, `op` and `params`. Its response repeats the version and operation and carries either `result` or `error`. Identity, security domain and allowed operations come from authenticated context. A caller with launch permission can name authorized assignees. Transports can include in-process calls, HTTP and agent tools. [Message JSON Schema](messages.schema.json)
+A request carries `protocolVersion`, `op` and `params`. Its response repeats the version and operation and carries either `result` or `error`. Identity, security domain and allowed operations come from authenticated context. A caller with launch permission can name authorized assignees. Transports can include in-process calls, HTTP and agent tools. Select a common `protocolVersion` from discovery, then discover operations and capabilities for that version. A 1.0 discovery response can advertise 1.1 in `protocolVersions`. Its operations list uses 1.0 vocabulary. [1.0 messages](messages.schema.json) · [1.1 draft messages](versions/1.1/messages.schema.json)
 
 | Operation | When to call | Result |
 | --- | --- | --- |
@@ -110,6 +117,7 @@ A request carries `protocolVersion`, `op` and `params`. Its response repeats the
 | `publishDefinition`, `readDefinition` | Register against the authorized target, then read the revision in the receipt | Pass `baseDefinition:null` for the first revision or the expected previous revision for an update. Read the full definition at the exact revision under current permissions, even before an instance exists. |
 | `startTask`, `getWork` | Launch an authorized assignment with a definition, roles and inputs | The launch receipt supplies the instance ID. The assignee uses it to read the goal, accessible materials, output requirements and allowed actions. Registration-only requests finish after reading the definition. |
 | `submitResult`, `signal` | An assignee submits a candidate, or a trusted source delivers a fact for a particular wait | Submission outcomes are `pending/accepted/rejected/invalidated`. Signal outcomes are `pending/resumed/not_matched/already_resumed`. A source sees its own handling receipt. |
+| `registerContext` (1.1) | An assignee registers an entry offered by their open `getWork` view | The receipt identifies the exact entry and version. The runtime resolves its scope from the assignment and declared rule. An authorized retry with the original request and payload returns the same receipt. |
 | `getResourceUsage` | Inspect authorized cross-task reads and writes to an original | Returns visible uses and conflicts. The host filters private activity and content by permission. |
 
 **Comparing capabilities.** Capability names in 1.0 are case-sensitive. Derive `requires` from the definition. A nonempty separation declaration needs `roles.distinct`, a specified method needs `activity.method`, and the check mode determines `check.sync` or `check.async`. Proof of use also needs `check.methodReceipt`. Waits use `wait.<mode>.<semantics>`, e.g. `wait.observe.state`. Post-commit subscriptions use `after.event`. Versioned resources require `resource.readVersion`. Additional declared uses require `resource.readLive`, `resource.edit` or `resource.replace` as appropriate. Cross-host registration must resolve the shared resource and usage registry. Separately check authorization for the actual method version, source and materials in this use.
@@ -135,7 +143,7 @@ Launch also deduplicates by assignment, definition, roles and inputs. Different 
 
 ## 4. Verify with the same definition
 
-The fixture binds the writer to P1, the reviewer to P2, and the observation source to S1. Its `start.sources`, submission `actor` and signal `source` are injected trusted context. A live host derives these identities from authentication and bindings. The vectors identify older items by activity or wait name and round to model late events. Wire messages use `workId` or `waitId`. Given the same definition, submissions and external facts, independent implementations should produce equivalent business receipts, work or wait positions, and final outputs. Match host-assigned IDs by what they identify, including the activity, round and owner of the result. [Inputs and expected results](examples/en/conformance.json)
+The 1.0 review fixture binds the writer to P1, the reviewer to P2, and the observation source to S1. Its `start.sources`, submission `actor` and signal `source` are injected trusted context. A live host derives these identities from authentication and bindings. The vectors identify older items by activity or wait name and round to model late events. Wire messages use `workId` or `waitId`. Given the same definition, submissions and external facts, independent implementations should produce equivalent business receipts, work or wait positions, and final outputs. Match host-assigned IDs by what they identify, including the activity, round and owner of the result. [Inputs and expected results](examples/en/conformance.json)
 
 | Path | Observable result |
 | --- | --- |
@@ -147,30 +155,50 @@ The fixture binds the writer to P1, the reviewer to P2, and the observation sour
 
 <a id="local-walkthrough"></a>
 
-### Run the local example
+### Run the local examples
 
-From this checkout, use Python 3 with SQLite, `jsonschema` 4.18–4.x and Node.js for the second replay. The commands create a temporary registry, read the revision returned by publication in a new process, and use that document as input to both implementations.
+From the protocol checkout, activate a Python 3 environment with SQLite and `jsonschema` 4.18–4.x and have Node.js on your path. The commands run locally. Each example gets its own temporary registry. Each publication receipt supplies the revision read by the next process. The last comparison checks both interpreters' complete JSON results.
+
+Run `python3 -m unittest discover -s tests -v` to check schemas, publication and revision conflicts, and replay both languages' 1.0 and 1.1 examples with Python and Node.
 
 ```sh
-samples=examples/en
-scratch="$(mktemp -d)"
-python3 -m venv "$scratch/env"
-py="$scratch/env/bin/python"
-"$py" -m pip install 'jsonschema>=4.18,<5'
-"$py" author.py describe
-"$py" author.py validate "$samples/review.task.json"
-"$py" author.py publish "$samples/review.task.json" --db "$scratch/registry.sqlite" --request-id setup-1 > "$scratch/published.json"
-revision=$("$py" -c 'import json,sys; print(json.load(sys.stdin)["definition"])' < "$scratch/published.json")
-"$py" author.py read "$revision" --db "$scratch/registry.sqlite" > "$scratch/read.json"
-"$py" -c 'import json,sys; print(json.dumps(json.load(sys.stdin)["document"], ensure_ascii=False))' < "$scratch/read.json" > "$scratch/registered.json"
-"$py" replay.py "$scratch/registered.json" "$samples/conformance.json" --first-work
-"$py" replay.py "$scratch/registered.json" "$samples/conformance.json"
-node replay.mjs "$scratch/registered.json" "$samples/conformance.json"
+(
+  set -eu
+  python3 author.py describe
+  python3 author.py describe --protocol-version 1.1
+  for definition in examples/en/review.task.json examples/1.1/en/shared-context.task.json; do
+    scratch=$(mktemp -d)
+    vectors="$(dirname "$definition")/conformance.json"
+    python3 author.py validate "$definition"
+    python3 author.py publish "$definition" --db "$scratch/registry.sqlite" \
+      --request-id setup-1 > "$scratch/published.json"
+    revision=$(python3 -c 'import json,sys; print(json.load(sys.stdin)["definition"])' < "$scratch/published.json")
+    python3 author.py read "$revision" --db "$scratch/registry.sqlite" > "$scratch/read.json"
+    python3 - "$definition" "$scratch/read.json" "$scratch/registered.json" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+source, receipt, output = map(Path, sys.argv[1:])
+document = json.loads(receipt.read_text(encoding="utf-8"))["document"]
+if document != json.loads(source.read_text(encoding="utf-8")):
+    raise SystemExit("The registered definition differs from its source.")
+output.write_text(json.dumps(document, ensure_ascii=False), encoding="utf-8")
+PY
+    python3 replay.py "$scratch/registered.json" "$vectors" --first-work
+    python3 replay.py "$scratch/registered.json" "$vectors" > "$scratch/python.json"
+    node replay.mjs "$scratch/registered.json" "$vectors" > "$scratch/node.json"
+    python3 -m json.tool --sort-keys "$scratch/python.json" > "$scratch/python-sorted.json"
+    python3 -m json.tool --sort-keys "$scratch/node.json" > "$scratch/node-sorted.json"
+    diff -u "$scratch/python-sorted.json" "$scratch/node-sorted.json"
+    echo "$definition OK"
+  done
+)
 ```
 
-`describe`, `validate`, `publish` and `read` exercise discovery, validation, registration and exact readback. The CLI reports an exit status and an `ok` field. Wrap results in the section 3 message envelopes when exposing them as agent tools. `--first-work` shows P1's mapped inputs, goal and expected output. The goal asks for a conclusion and whether it needs external confirmation. The English and Chinese walkthroughs use localized task text in separate temporary registries. Both exercise the same routes and receipt outcomes. Each replay checks three traces and prints their positions, receipts and final deliverables.
+`describe` reports the local 1.0 profile by default. `--protocol-version 1.1` reports local support for in-instance entries and settlement on acceptance. It lists settlement on an external receipt and `dispatchBudget` as unavailable in this profile. `validate` and `publish` use the definition's declared version. `--first-work` shows the first assignee's view. The 1.0 traces exercise review, return and external waits. The 1.1 vectors exercise handing off a registered item through two work items. The English and Chinese examples have matching inputs and outcomes in their respective languages.
 
-The local registry persists definitions. Replay instances run in memory and receive fixture identities and events. To verify a host integration, repeat the applicable cases through its authenticated operations and durable store, including revoked access, restart, a lost acknowledgement after an external commit, and two signals racing to consume one wait. [Host acceptance cases T01–T41](docs/protocol-and-runtime-boundaries.md#tests)
+The CLI persists published definitions in SQLite. The Python and Node interpreters run sequentially in memory with fixture identities and events. Use the host's authenticated entry points, durable store and content owner to test visibility after revocation, concurrent updates, restart, an external write with a lost acknowledgement and delivery readback. The two complete host scenarios cover synthesizing a paper table and two tasks updating one original. The eleven DS-Bot cases specify what the host and the application must each verify. [1.0 host cases T01–T41](docs/protocol-and-runtime-boundaries.md#tests) · [1.1 draft host cases T42–T61](docs/protocol-and-runtime-boundaries.md#shared-context-tests)
 
 Maintain both language editions, their shared case IDs and the integration Skill in the same change when protocol behavior changes. Both editions share the schemas and replay tools. Keep the localized examples aligned on case names, event order and expected outcomes. For a diagram change, update both labels in the interactive HTML and export its English `?view=poster` as a full-page PNG.
 
