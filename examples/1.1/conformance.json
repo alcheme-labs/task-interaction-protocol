@@ -2,18 +2,18 @@
   "cases": [
     {
       "name": "register-handoff-settle-readback",
-      "start": {"bindings": {"reader": "P1", "checker": "P2", "recipient": "P3"}, "input": {"brief": "核对图一第 69 天的读数。", "figure": "Fig-1"}},
+      "start": {"bindings": {"reader": "P1", "checker": "P2", "recipient": "P3"}, "input": {"brief": "核对示例清单中条目 A 的状态。", "record": "Sample-1"}},
       "events": [
         {"op": "getWork", "actor": "P1", "key": "inspect-open", "expectWork": {
-            "input": {"figure": "Fig-1"},
+            "input": {"record": "Sample-1"},
             "items": [
-              {"entry": "brief", "key": "commission", "kind": "evidence", "value": "核对图一第 69 天的读数。", "source": {"instanceId": "I1", "startInput": "brief"}}
+              {"entry": "brief", "key": "commission", "kind": "evidence", "value": "核对示例清单中条目 A 的状态。", "source": {"instanceId": "I1", "startInput": "brief"}}
             ],
-            "actions": ["privateNote", "observations", "calibration", "dispute"],
+            "actions": ["privateNote", "observations", "criteria", "dispute"],
             "actionInputs": {
               "privateNote": {"kind": "evidence", "valueType": "text"},
               "observations": {"kind": "evidence", "valueType": "text"},
-              "calibration": {"kind": "value", "valueType": "text"},
+              "criteria": {"kind": "value", "valueType": "text"},
               "dispute": {"kind": "issue", "valueType": "text"}
             }
           }},
@@ -24,26 +24,26 @@
             "actions": [], "actionInputs": null,
             "pinned": []
           }},
-        {"op": "registerContext", "actor": "P2", "key": "try-early", "entry": "dispute", "businessKey": "day-69", "value": "第 69 天的柱高需要复核。"},
-        {"op": "registerContext", "actor": "P1", "key": "p1-note", "entry": "privateNote", "businessKey": "day-69", "value": "首读为 12。", "as": "note"},
-        {"op": "registerContext", "actor": "P1", "key": "p1-observe", "entry": "observations", "businessKey": "axis", "value": "纵轴步长为 2。", "as": "obsA"},
-        {"op": "registerContext", "actor": "P1", "key": "p1-report", "entry": "dispute", "businessKey": "day-69", "value": "第 69 天的柱高需要复核。", "basis": [{"$context": "note"}, {"$context": "obsA"}], "as": "issue"},
-        {"op": "registerContext", "actor": "P1", "key": "p1-report", "entry": "dispute", "businessKey": "day-69", "value": "第 69 天的柱高需要复核。", "basis": [{"$context": "note"}, {"$context": "obsA"}], "as": "issueRetry"},
-        {"op": "registerContext", "actor": "P1", "key": "p1-report", "entry": "dispute", "businessKey": "day-69", "value": "改为核对第 68 天。", "basis": [{"$context": "note"}, {"$context": "obsA"}], "as": "issue"},
+        {"op": "registerContext", "actor": "P2", "key": "try-early", "entry": "dispute", "businessKey": "item-a", "value": "条目 A 的状态需要复核。"},
+        {"op": "registerContext", "actor": "P1", "key": "p1-note", "entry": "privateNote", "businessKey": "item-a", "value": "初次检查发现状态为就绪。", "as": "note"},
+        {"op": "registerContext", "actor": "P1", "key": "p1-observe", "entry": "observations", "businessKey": "status-rule", "value": "清单的状态栏标记为就绪。", "as": "obsA"},
+        {"op": "registerContext", "actor": "P1", "key": "p1-report", "entry": "dispute", "businessKey": "item-a", "value": "条目 A 的状态需要复核。", "basis": [{"$context": "note"}, {"$context": "obsA"}], "as": "issue"},
+        {"op": "registerContext", "actor": "P1", "key": "p1-report", "entry": "dispute", "businessKey": "item-a", "value": "条目 A 的状态需要复核。", "basis": [{"$context": "note"}, {"$context": "obsA"}], "as": "issueRetry"},
+        {"op": "registerContext", "actor": "P1", "key": "p1-report", "entry": "dispute", "businessKey": "item-a", "value": "改为核对条目 B。", "basis": [{"$context": "note"}, {"$context": "obsA"}], "as": "issue"},
         {"op": "getWork", "actor": "P1", "key": "read-registered", "expectWork": {
             "items": [
-              {"entry": "brief", "key": "commission", "kind": "evidence", "value": "核对图一第 69 天的读数。"},
-              {"entry": "privateNote", "key": "day-69", "ref": {"$context": "note"}, "kind": "evidence", "value": "首读为 12。", "source": {"instanceId": "I1", "workId": "inspect:1", "round": 1}},
-              {"entry": "observations", "key": "axis", "ref": {"$context": "obsA"}, "kind": "evidence", "value": "纵轴步长为 2。", "source": {"instanceId": "I1", "workId": "inspect:1", "round": 1}},
-              {"entry": "dispute", "key": "day-69", "ref": {"$context": "issue"}, "kind": "issue", "value": "第 69 天的柱高需要复核。", "state": "open", "basis": [{"$context": "note"}, {"$context": "obsA"}]}
+              {"entry": "brief", "key": "commission", "kind": "evidence", "value": "核对示例清单中条目 A 的状态。"},
+              {"entry": "privateNote", "key": "item-a", "ref": {"$context": "note"}, "kind": "evidence", "value": "初次检查发现状态为就绪。", "source": {"instanceId": "I1", "workId": "inspect:1", "round": 1}},
+              {"entry": "observations", "key": "status-rule", "ref": {"$context": "obsA"}, "kind": "evidence", "value": "清单的状态栏标记为就绪。", "source": {"instanceId": "I1", "workId": "inspect:1", "round": 1}},
+              {"entry": "dispute", "key": "item-a", "ref": {"$context": "issue"}, "kind": "issue", "value": "条目 A 的状态需要复核。", "state": "open", "basis": [{"$context": "note"}, {"$context": "obsA"}]}
             ]
           }},
-        {"op": "submit", "actor": "P1", "key": "untyped-handoff", "output": {"kind": "report", "issue": "day-69"}},
-        {"op": "registerContext", "actor": "P1", "key": "pre-rejection-registration", "entry": "dispute", "businessKey": "day-69", "value": "改为核对第 68 天。", "expectedViewSeq": 1},
+        {"op": "submit", "actor": "P1", "key": "untyped-handoff", "output": {"kind": "report", "issue": "item-a"}},
+        {"op": "registerContext", "actor": "P1", "key": "pre-rejection-registration", "entry": "dispute", "businessKey": "item-a", "value": "改为核对条目 B。", "expectedViewSeq": 1},
         {"op": "submit", "actor": "P1", "key": "pre-rejection-submit", "output": {"kind": "report", "issue": {"$context": "issue"}}, "expectedViewSeq": 1},
         {"op": "submit", "actor": "P1", "key": "handoff", "output": {"kind": "withNote", "issue": {"$context": "issueRetry"}, "note": {"$context": "note"}}, "basis": [{"$context": "obsA"}], "expectedViewSeq": 2},
-        {"op": "registerContext", "actor": "P1", "key": "p1-report", "entry": "dispute", "businessKey": "day-69", "value": "第 69 天的柱高需要复核。", "basis": [{"$context": "note"}, {"$context": "obsA"}], "as": "lateReceipt", "activity": "inspect", "round": 1},
-        {"op": "registerContext", "actor": "P1", "key": "fresh-on-old-work", "entry": "dispute", "businessKey": "day-69", "value": "改为核对第 68 天。", "activity": "inspect", "round": 1},
+        {"op": "registerContext", "actor": "P1", "key": "p1-report", "entry": "dispute", "businessKey": "item-a", "value": "条目 A 的状态需要复核。", "basis": [{"$context": "note"}, {"$context": "obsA"}], "as": "lateReceipt", "activity": "inspect", "round": 1},
+        {"op": "registerContext", "actor": "P1", "key": "fresh-on-old-work", "entry": "dispute", "businessKey": "item-a", "value": "改为核对条目 B。", "activity": "inspect", "round": 1},
         {"op": "getWork", "actor": "P1", "key": "read-own-receipt", "requestId": "p1-report", "expectWork": {
             "input": {},
             "items": [],
@@ -68,47 +68,47 @@
         {"op": "getWork", "actor": "P2", "key": "read-own-work", "expectWork": {
             "input": {"item": {"$context": "lateReceipt"}},
             "items": [
-              {"entry": "brief", "key": "commission", "kind": "evidence", "value": "核对图一第 69 天的读数。"},
-              {"entry": "observations", "key": "axis", "ref": {"$context": "obsA"}, "kind": "evidence", "value": "纵轴步长为 2。", "source": null},
-              {"entry": "dispute", "key": "day-69", "ref": {"$context": "issueRetry"}, "kind": "issue", "value": "第 69 天的柱高需要复核。", "state": "open", "basis": [{"$context": "obsA"}]}
+              {"entry": "brief", "key": "commission", "kind": "evidence", "value": "核对示例清单中条目 A 的状态。"},
+              {"entry": "observations", "key": "status-rule", "ref": {"$context": "obsA"}, "kind": "evidence", "value": "清单的状态栏标记为就绪。", "source": null},
+              {"entry": "dispute", "key": "item-a", "ref": {"$context": "issueRetry"}, "kind": "issue", "value": "条目 A 的状态需要复核。", "state": "open", "basis": [{"$context": "obsA"}]}
             ],
-            "actions": ["observations", "calibration", "dispute", "verification"]
+            "actions": ["observations", "criteria", "dispute", "verification"]
           }},
-        {"op": "registerContext", "actor": "P2", "key": "p2-observe", "entry": "observations", "businessKey": "axis", "value": "纵轴步长为 2。", "as": "obsB"},
-        {"op": "registerContext", "actor": "P2", "key": "record-verification", "entry": "verification", "businessKey": "day-69", "value": "按纵轴步长对照原图，第 69 天的柱高为 12。", "basis": [{"$context": "issue"}, {"$context": "obsB"}], "as": "verification"},
-        {"op": "submit", "actor": "P2", "key": "hidden-basis", "output": {"conclusion": "原图上第 69 天的柱高为 12。", "settledItem": {"$context": "issue"}, "evidence": {"$context": "verification"}}, "basis": [{"$context": "note"}]},
+        {"op": "registerContext", "actor": "P2", "key": "p2-observe", "entry": "observations", "businessKey": "status-rule", "value": "清单的状态栏标记为就绪。", "as": "obsB"},
+        {"op": "registerContext", "actor": "P2", "key": "record-verification", "entry": "verification", "businessKey": "item-a", "value": "对照原始清单，条目 A 的状态标记为就绪。", "basis": [{"$context": "issue"}, {"$context": "obsB"}], "as": "verification"},
+        {"op": "submit", "actor": "P2", "key": "hidden-basis", "output": {"conclusion": "原始清单中条目 A 的状态为就绪。", "settledItem": {"$context": "issue"}, "evidence": {"$context": "verification"}}, "basis": [{"$context": "note"}]},
         {"op": "getWork", "actor": "P2", "key": "both-observations", "expectWork": {
             "items": [
-              {"entry": "verification", "key": "day-69", "ref": {"$context": "verification"}, "kind": "evidence", "value": "按纵轴步长对照原图，第 69 天的柱高为 12。", "basis": [{"$context": "issue"}, {"$context": "obsB"}], "source": {"instanceId": "I1", "workId": "resolve:1", "round": 1}},
-              {"entry": "brief", "key": "commission", "kind": "evidence", "value": "核对图一第 69 天的读数。"},
-              {"entry": "observations", "key": "axis", "ref": {"$context": "obsA"}, "kind": "evidence", "value": "纵轴步长为 2。"},
-              {"entry": "observations", "key": "axis", "ref": {"$context": "obsB"}, "kind": "evidence", "value": "纵轴步长为 2。"},
-              {"entry": "dispute", "key": "day-69", "ref": {"$context": "issueRetry"}, "kind": "issue", "value": "第 69 天的柱高需要复核。", "state": "open", "basis": [{"$context": "obsA"}]}
+              {"entry": "verification", "key": "item-a", "ref": {"$context": "verification"}, "kind": "evidence", "value": "对照原始清单，条目 A 的状态标记为就绪。", "basis": [{"$context": "issue"}, {"$context": "obsB"}], "source": {"instanceId": "I1", "workId": "resolve:1", "round": 1}},
+              {"entry": "brief", "key": "commission", "kind": "evidence", "value": "核对示例清单中条目 A 的状态。"},
+              {"entry": "observations", "key": "status-rule", "ref": {"$context": "obsA"}, "kind": "evidence", "value": "清单的状态栏标记为就绪。"},
+              {"entry": "observations", "key": "status-rule", "ref": {"$context": "obsB"}, "kind": "evidence", "value": "清单的状态栏标记为就绪。"},
+              {"entry": "dispute", "key": "item-a", "ref": {"$context": "issueRetry"}, "kind": "issue", "value": "条目 A 的状态需要复核。", "state": "open", "basis": [{"$context": "obsA"}]}
             ]
           }},
-        {"op": "submit", "actor": "P2", "key": "check-observation-only", "output": {"conclusion": "原图上第 69 天的柱高为 12。", "settledItem": {"$context": "issue"}, "evidence": {"$context": "obsB"}}, "basis": [{"$context": "obsB"}]},
-        {"op": "submit", "actor": "P2", "key": "confirm", "output": {"conclusion": "原图上第 69 天的柱高为 12。", "settledItem": {"$context": "issue"}, "evidence": {"$context": "verification"}}, "basis": [{"$context": "obsB"}, {"$context": "verification"}]},
-        {"op": "submit", "actor": "P2", "key": "confirm", "output": {"conclusion": "原图上第 69 天的柱高为 12。", "settledItem": {"$context": "issue"}, "evidence": {"$context": "verification"}}, "basis": [{"$context": "obsB"}, {"$context": "verification"}]},
+        {"op": "submit", "actor": "P2", "key": "check-observation-only", "output": {"conclusion": "原始清单中条目 A 的状态为就绪。", "settledItem": {"$context": "issue"}, "evidence": {"$context": "obsB"}}, "basis": [{"$context": "obsB"}]},
+        {"op": "submit", "actor": "P2", "key": "confirm", "output": {"conclusion": "原始清单中条目 A 的状态为就绪。", "settledItem": {"$context": "issue"}, "evidence": {"$context": "verification"}}, "basis": [{"$context": "obsB"}, {"$context": "verification"}]},
+        {"op": "submit", "actor": "P2", "key": "confirm", "output": {"conclusion": "原始清单中条目 A 的状态为就绪。", "settledItem": {"$context": "issue"}, "evidence": {"$context": "verification"}}, "basis": [{"$context": "obsB"}, {"$context": "verification"}]},
         {"op": "getWork", "actor": "P3", "key": "current-and-pinned", "expectWork": {
             "input": {"item": {"$context": "issue"}, "decision": "R2"},
-            "materials": {"results": {"R2": {"conclusion": "原图上第 69 天的柱高为 12。", "settledItem": {"$context": "issue"}, "evidence": {"$context": "verification"}}}, "facts": {}, "resources": []},
+            "materials": {"results": {"R2": {"conclusion": "原始清单中条目 A 的状态为就绪。", "settledItem": {"$context": "issue"}, "evidence": {"$context": "verification"}}}, "facts": {}, "resources": []},
             "actions": ["dispute"],
             "items": [
-              {"entry": "verification", "key": "day-69", "ref": {"$context": "verification"}, "kind": "evidence", "value": "按纵轴步长对照原图，第 69 天的柱高为 12。", "basis": [{"$context": "issue"}], "source": {"instanceId": "I1", "workId": "resolve:1", "round": 1}},
-              {"entry": "privateNote", "key": "day-69", "ref": {"$context": "note"}, "kind": "evidence", "value": "首读为 12。"},
-              {"entry": "dispute", "key": "day-69", "kind": "issue", "ref": {"$context": "issue", "version": 2}, "state": "closed", "settledBy": {"instanceId": "I1", "resultId": "R2"}}
+              {"entry": "verification", "key": "item-a", "ref": {"$context": "verification"}, "kind": "evidence", "value": "对照原始清单，条目 A 的状态标记为就绪。", "basis": [{"$context": "issue"}], "source": {"instanceId": "I1", "workId": "resolve:1", "round": 1}},
+              {"entry": "privateNote", "key": "item-a", "ref": {"$context": "note"}, "kind": "evidence", "value": "初次检查发现状态为就绪。"},
+              {"entry": "dispute", "key": "item-a", "kind": "issue", "ref": {"$context": "issue", "version": 2}, "state": "closed", "settledBy": {"instanceId": "I1", "resultId": "R2"}}
             ],
             "pinned": [
-              {"entry": "dispute", "key": "day-69", "ref": {"$context": "issue"}, "kind": "issue", "value": "第 69 天的柱高需要复核。", "state": "open", "basis": [{"$context": "note"}], "settledBy": null}
+              {"entry": "dispute", "key": "item-a", "ref": {"$context": "issue"}, "kind": "issue", "value": "条目 A 的状态需要复核。", "state": "open", "basis": [{"$context": "note"}], "settledBy": null}
             ]
           }},
-        {"op": "registerContext", "actor": "P3", "key": "late-report", "entry": "dispute", "businessKey": "day-69", "value": "另一标记指向相邻的柱子。"},
+        {"op": "registerContext", "actor": "P3", "key": "late-report", "entry": "dispute", "businessKey": "item-a", "value": "另一条备注引用了相邻的条目。"},
         {"op": "submit", "actor": "P3", "key": "received", "output": {}},
         {"op": "getWork", "actor": "P3", "key": "after-completion", "expectWork": {
             "input": {},
-            "materials": {"results": {"R2": {"conclusion": "原图上第 69 天的柱高为 12。", "settledItem": {"$context": "issue"}, "evidence": {"$context": "verification"}}, "R3": {}}, "facts": {}, "resources": []},
+            "materials": {"results": {"R2": {"conclusion": "原始清单中条目 A 的状态为就绪。", "settledItem": {"$context": "issue"}, "evidence": {"$context": "verification"}}, "R3": {}}, "facts": {}, "resources": []},
             "actions": [],
-            "items": [{"entry": "privateNote", "ref": {"$context": "note"}, "value": "首读为 12。"}, {"entry": "verification", "key": "day-69", "ref": {"$context": "verification"}, "kind": "evidence", "value": "按纵轴步长对照原图，第 69 天的柱高为 12。", "basis": [{"$context": "issue"}], "source": {"instanceId": "I1", "workId": "resolve:1", "round": 1}}],
+            "items": [{"entry": "privateNote", "ref": {"$context": "note"}, "value": "初次检查发现状态为就绪。"}, {"entry": "verification", "key": "item-a", "ref": {"$context": "verification"}, "kind": "evidence", "value": "对照原始清单，条目 A 的状态标记为就绪。", "basis": [{"$context": "issue"}], "source": {"instanceId": "I1", "workId": "resolve:1", "round": 1}}],
             "pinned": [
               {"entry": "dispute", "ref": {"$context": "issue"}, "state": "open", "basis": [{"$context": "note"}], "settledBy": null}
             ]
@@ -119,99 +119,99 @@
       ],
       "expect": ["OPEN:inspect:1", "OPEN:inspect:1", "OPEN:inspect:1", "OPEN:inspect:1", "OPEN:inspect:1", "OPEN:inspect:1", "OPEN:inspect:1", "OPEN:inspect:1", "OPEN:inspect:1", "OPEN:inspect:1", "OPEN:inspect:1", "OPEN:inspect:1", "OPEN:inspect:1", "OPEN:inspect:1", "OPEN:resolve:1", "OPEN:resolve:1", "OPEN:resolve:1", "OPEN:resolve:1", "OPEN:resolve:1", "OPEN:resolve:1", "OPEN:resolve:1", "OPEN:resolve:1", "OPEN:resolve:1", "OPEN:resolve:1", "OPEN:resolve:1", "OPEN:resolve:1", "OPEN:deliver:1", "OPEN:deliver:1", "OPEN:deliver:1", "OPEN:deliver:1", "DONE", "DONE", "DONE"],
       "outcomes": ["work", "NOT_VISIBLE", "progress", "FORBIDDEN", "registered", "registered", "registered", "registered", "KEY_CONFLICT", "work", "rejected", "STALE_VIEW", "STALE_VIEW", "accepted", "registered", "STALE_WORK", "progress", "progress", "progress", "work", "registered", "registered", "NOT_VISIBLE", "work", "rejected", "accepted", "accepted", "work", "CLOSED_ISSUE", "accepted", "progress", "progress"],
-      "final": {"conclusion": "原图上第 69 天的柱高为 12。", "settledItem": {"id": "C4", "version": 1}, "evidence": {"id": "C6", "version": 1}}
+      "final": {"conclusion": "原始清单中条目 A 的状态为就绪。", "settledItem": {"id": "C4", "version": 1}, "evidence": {"id": "C6", "version": 1}}
     },
     {
       "name": "value-cas-and-stale-issue-version",
-      "start": {"bindings": {"reader": "P1", "checker": "P2", "recipient": "P3"}, "input": {"brief": "核对图一第 69 天的读数。", "figure": "Fig-1"}},
+      "start": {"bindings": {"reader": "P1", "checker": "P2", "recipient": "P3"}, "input": {"brief": "核对示例清单中条目 A 的状态。", "record": "Sample-1"}},
       "events": [
-        {"op": "registerContext", "actor": "P1", "key": "seed-axis", "entry": "calibration", "businessKey": "axis", "value": "每格为 1。", "as": "axis1"},
-        {"op": "registerContext", "actor": "P1", "key": "first-report", "entry": "dispute", "businessKey": "day-69", "value": "第 69 天的柱高需要复核。", "basis": [{"$context": "axis1"}], "as": "first"},
-        {"op": "registerContext", "actor": "P1", "key": "unguarded-edit", "entry": "calibration", "businessKey": "axis", "value": "每格为 2。"},
-        {"op": "registerContext", "actor": "P1", "key": "correct-axis", "entry": "calibration", "businessKey": "axis", "value": "每格为 2。", "expectedVersion": 1, "as": "axis2"},
-        {"op": "registerContext", "actor": "P1", "key": "stale-edit", "entry": "calibration", "businessKey": "axis", "value": "每格为 1。", "expectedVersion": 1},
-        {"op": "registerContext", "actor": "P1", "key": "stale-view", "entry": "dispute", "businessKey": "day-69", "value": "第 69 天的柱高需要复核。", "expectedViewSeq": 99},
-        {"op": "registerContext", "actor": "P1", "key": "second-report", "entry": "dispute", "businessKey": "day-69", "value": "另一标记指向相邻的柱子。", "basis": [{"$context": "axis2"}], "as": "second"},
-        {"op": "registerContext", "actor": "P1", "key": "first-report", "entry": "dispute", "businessKey": "day-69", "value": "第 69 天的柱高需要复核。", "basis": [{"$context": "axis1"}], "as": "firstRetry"},
+        {"op": "registerContext", "actor": "P1", "key": "seed-rule", "entry": "criteria", "businessKey": "status-rule", "value": "核对清单中的条目标识。", "as": "rule1"},
+        {"op": "registerContext", "actor": "P1", "key": "first-report", "entry": "dispute", "businessKey": "item-a", "value": "条目 A 的状态需要复核。", "basis": [{"$context": "rule1"}], "as": "first"},
+        {"op": "registerContext", "actor": "P1", "key": "unguarded-edit", "entry": "criteria", "businessKey": "status-rule", "value": "核对清单中的条目标识和状态。"},
+        {"op": "registerContext", "actor": "P1", "key": "correct-rule", "entry": "criteria", "businessKey": "status-rule", "value": "核对清单中的条目标识和状态。", "expectedVersion": 1, "as": "rule2"},
+        {"op": "registerContext", "actor": "P1", "key": "stale-edit", "entry": "criteria", "businessKey": "status-rule", "value": "核对清单中的条目标识。", "expectedVersion": 1},
+        {"op": "registerContext", "actor": "P1", "key": "stale-view", "entry": "dispute", "businessKey": "item-a", "value": "条目 A 的状态需要复核。", "expectedViewSeq": 99},
+        {"op": "registerContext", "actor": "P1", "key": "second-report", "entry": "dispute", "businessKey": "item-a", "value": "另一条备注引用了相邻的条目。", "basis": [{"$context": "rule2"}], "as": "second"},
+        {"op": "registerContext", "actor": "P1", "key": "first-report", "entry": "dispute", "businessKey": "item-a", "value": "条目 A 的状态需要复核。", "basis": [{"$context": "rule1"}], "as": "firstRetry"},
         {"op": "getWork", "actor": "P1", "key": "latest-contribution", "expectWork": {
             "items": [
-              {"entry": "brief", "key": "commission", "kind": "evidence", "value": "核对图一第 69 天的读数。"},
-              {"entry": "calibration", "key": "axis", "ref": {"$context": "axis2"}, "kind": "value", "value": "每格为 2。"},
-              {"entry": "dispute", "key": "day-69", "ref": {"$context": "second"}, "kind": "issue", "value": "另一标记指向相邻的柱子。", "state": "open", "basis": [{"$context": "axis2"}]}
+              {"entry": "brief", "key": "commission", "kind": "evidence", "value": "核对示例清单中条目 A 的状态。"},
+              {"entry": "criteria", "key": "status-rule", "ref": {"$context": "rule2"}, "kind": "value", "value": "核对清单中的条目标识和状态。"},
+              {"entry": "dispute", "key": "item-a", "ref": {"$context": "second"}, "kind": "issue", "value": "另一条备注引用了相邻的条目。", "state": "open", "basis": [{"$context": "rule2"}]}
             ]
           }},
         {"op": "submit", "actor": "P1", "key": "handoff-first", "output": {"kind": "report", "issue": {"$context": "firstRetry"}}},
         {"op": "getWork", "actor": "P2", "key": "versions", "expectWork": {
             "input": {"item": {"$context": "first"}},
             "items": [
-              {"entry": "brief", "key": "commission", "kind": "evidence", "value": "核对图一第 69 天的读数。"},
-              {"entry": "calibration", "key": "axis", "ref": {"$context": "axis2"}, "kind": "value", "value": "每格为 2。"},
-              {"entry": "dispute", "key": "day-69", "ref": {"$context": "second"}, "kind": "issue", "value": "另一标记指向相邻的柱子。", "state": "open", "basis": [{"$context": "axis2"}]}
+              {"entry": "brief", "key": "commission", "kind": "evidence", "value": "核对示例清单中条目 A 的状态。"},
+              {"entry": "criteria", "key": "status-rule", "ref": {"$context": "rule2"}, "kind": "value", "value": "核对清单中的条目标识和状态。"},
+              {"entry": "dispute", "key": "item-a", "ref": {"$context": "second"}, "kind": "issue", "value": "另一条备注引用了相邻的条目。", "state": "open", "basis": [{"$context": "rule2"}]}
             ],
             "pinned": [
-              {"entry": "calibration", "key": "axis", "ref": {"$context": "axis1"}, "kind": "value", "value": "每格为 1。"},
-              {"entry": "dispute", "key": "day-69", "ref": {"$context": "first"}, "kind": "issue", "value": "第 69 天的柱高需要复核。", "state": "open", "basis": [{"$context": "axis1"}]}
+              {"entry": "criteria", "key": "status-rule", "ref": {"$context": "rule1"}, "kind": "value", "value": "核对清单中的条目标识。"},
+              {"entry": "dispute", "key": "item-a", "ref": {"$context": "first"}, "kind": "issue", "value": "条目 A 的状态需要复核。", "state": "open", "basis": [{"$context": "rule1"}]}
             ]
           }},
-        {"op": "submit", "actor": "P2", "key": "settle-old", "output": {"conclusion": "原图上第 69 天的柱高为 12。", "settledItem": {"$context": "first"}, "evidence": {"$context": "axis1"}}, "basis": [{"$context": "axis1"}]},
+        {"op": "submit", "actor": "P2", "key": "settle-old", "output": {"conclusion": "原始清单中条目 A 的状态为就绪。", "settledItem": {"$context": "first"}, "evidence": {"$context": "rule1"}}, "basis": [{"$context": "rule1"}]},
         {"op": "getWork", "actor": "P2", "key": "conflict-keeps-work-open", "expectWork": {
             "items": [
-              {"entry": "brief", "key": "commission", "kind": "evidence", "value": "核对图一第 69 天的读数。"},
-              {"entry": "calibration", "key": "axis", "ref": {"$context": "axis2"}, "kind": "value", "value": "每格为 2。"},
-              {"entry": "dispute", "key": "day-69", "ref": {"$context": "second"}, "kind": "issue", "value": "另一标记指向相邻的柱子。", "state": "open", "basis": [{"$context": "axis2"}]}
+              {"entry": "brief", "key": "commission", "kind": "evidence", "value": "核对示例清单中条目 A 的状态。"},
+              {"entry": "criteria", "key": "status-rule", "ref": {"$context": "rule2"}, "kind": "value", "value": "核对清单中的条目标识和状态。"},
+              {"entry": "dispute", "key": "item-a", "ref": {"$context": "second"}, "kind": "issue", "value": "另一条备注引用了相邻的条目。", "state": "open", "basis": [{"$context": "rule2"}]}
             ],
             "pinned": [
-              {"entry": "calibration", "key": "axis", "ref": {"$context": "axis1"}, "kind": "value", "value": "每格为 1。"},
-              {"entry": "dispute", "key": "day-69", "ref": {"$context": "first"}, "kind": "issue", "value": "第 69 天的柱高需要复核。", "state": "open", "basis": [{"$context": "axis1"}]}
+              {"entry": "criteria", "key": "status-rule", "ref": {"$context": "rule1"}, "kind": "value", "value": "核对清单中的条目标识。"},
+              {"entry": "dispute", "key": "item-a", "ref": {"$context": "first"}, "kind": "issue", "value": "条目 A 的状态需要复核。", "state": "open", "basis": [{"$context": "rule1"}]}
             ]
           }},
-        {"op": "submit", "actor": "P2", "key": "settle-old", "output": {"conclusion": "原图上第 69 天的柱高为 12。", "settledItem": {"$context": "first"}, "evidence": {"$context": "axis1"}}, "basis": [{"$context": "axis1"}]},
-        {"op": "registerContext", "actor": "P2", "key": "another-issue", "entry": "dispute", "businessKey": "day-68", "value": "核对第 68 天的柱高。", "as": "other"},
-        {"op": "submit", "actor": "P2", "key": "substitute-issue", "output": {"conclusion": "原图上第 69 天的柱高为 12。", "settledItem": {"$context": "other"}, "evidence": {"$context": "axis2"}}},
-        {"op": "registerContext", "actor": "P2", "key": "rechecked", "entry": "observations", "businessKey": "day-69", "value": "已用第二版标定核对第 69 天的柱高。", "basis": [{"$context": "axis2"}], "as": "rechecked"},
-        {"op": "registerContext", "actor": "P2", "key": "record-reverification", "entry": "verification", "businessKey": "day-69", "value": "按第二版标定逐格核对，第 69 天的柱高为 12。", "basis": [{"$context": "second"}, {"$context": "rechecked"}], "as": "verification"},
-        {"op": "submit", "actor": "P2", "key": "settle-current", "output": {"conclusion": "按第二版标定重新核对，原图上第 69 天的柱高为 12。", "settledItem": {"$context": "second"}, "evidence": {"$context": "verification"}}, "basis": [{"$context": "rechecked"}, {"$context": "verification"}]},
+        {"op": "submit", "actor": "P2", "key": "settle-old", "output": {"conclusion": "原始清单中条目 A 的状态为就绪。", "settledItem": {"$context": "first"}, "evidence": {"$context": "rule1"}}, "basis": [{"$context": "rule1"}]},
+        {"op": "registerContext", "actor": "P2", "key": "another-issue", "entry": "dispute", "businessKey": "item-b", "value": "核对条目 B 的状态。", "as": "other"},
+        {"op": "submit", "actor": "P2", "key": "substitute-issue", "output": {"conclusion": "原始清单中条目 A 的状态为就绪。", "settledItem": {"$context": "other"}, "evidence": {"$context": "rule2"}}},
+        {"op": "registerContext", "actor": "P2", "key": "rechecked", "entry": "observations", "businessKey": "item-a", "value": "已按第二版核对规则检查条目 A 的状态。", "basis": [{"$context": "rule2"}], "as": "rechecked"},
+        {"op": "registerContext", "actor": "P2", "key": "record-reverification", "entry": "verification", "businessKey": "item-a", "value": "按第二版规则核对标识和状态，条目 A 为就绪。", "basis": [{"$context": "second"}, {"$context": "rechecked"}], "as": "verification"},
+        {"op": "submit", "actor": "P2", "key": "settle-current", "output": {"conclusion": "已按第二版规则复核，原始清单中条目 A 为就绪。", "settledItem": {"$context": "second"}, "evidence": {"$context": "verification"}}, "basis": [{"$context": "rechecked"}, {"$context": "verification"}]},
         {"op": "getWork", "actor": "P3", "key": "read-recovered-handoff", "expectWork": {
             "input": {"item": {"$context": "first"}, "decision": "R2"},
-            "materials": {"results": {"R2": {"conclusion": "按第二版标定重新核对，原图上第 69 天的柱高为 12。", "settledItem": {"$context": "second"}, "evidence": {"$context": "verification"}}}, "facts": {}, "resources": []},
+            "materials": {"results": {"R2": {"conclusion": "已按第二版规则复核，原始清单中条目 A 为就绪。", "settledItem": {"$context": "second"}, "evidence": {"$context": "verification"}}}, "facts": {}, "resources": []},
             "items": [
-              {"entry": "verification", "key": "day-69", "ref": {"$context": "verification"}, "kind": "evidence", "value": "按第二版标定逐格核对，第 69 天的柱高为 12。", "basis": [{"$context": "second"}], "source": {"instanceId": "I1", "workId": "resolve:1", "round": 1}},
-              {"entry": "dispute", "key": "day-69", "ref": {"$context": "second", "version": 3}, "state": "closed", "settledBy": {"instanceId": "I1", "resultId": "R2"}},
-              {"entry": "dispute", "key": "day-68", "ref": {"$context": "other"}, "state": "open", "settledBy": null}
+              {"entry": "verification", "key": "item-a", "ref": {"$context": "verification"}, "kind": "evidence", "value": "按第二版规则核对标识和状态，条目 A 为就绪。", "basis": [{"$context": "second"}], "source": {"instanceId": "I1", "workId": "resolve:1", "round": 1}},
+              {"entry": "dispute", "key": "item-a", "ref": {"$context": "second", "version": 3}, "state": "closed", "settledBy": {"instanceId": "I1", "resultId": "R2"}},
+              {"entry": "dispute", "key": "item-b", "ref": {"$context": "other"}, "state": "open", "settledBy": null}
             ],
             "pinned": [
-              {"entry": "dispute", "ref": {"$context": "first"}, "value": "第 69 天的柱高需要复核。", "state": "open", "basis": null},
-              {"entry": "dispute", "ref": {"$context": "second"}, "value": "另一标记指向相邻的柱子。", "state": "open", "basis": null}
+              {"entry": "dispute", "ref": {"$context": "first"}, "value": "条目 A 的状态需要复核。", "state": "open", "basis": null},
+              {"entry": "dispute", "ref": {"$context": "second"}, "value": "另一条备注引用了相邻的条目。", "state": "open", "basis": null}
             ]
           }},
         {"op": "submit", "actor": "P3", "key": "received-recovery", "output": {}},
         {"op": "getWork", "actor": "P3", "key": "read-completed-recovery", "expectWork": {
-            "materials": {"results": {"R2": {"conclusion": "按第二版标定重新核对，原图上第 69 天的柱高为 12。", "settledItem": {"$context": "second"}, "evidence": {"$context": "verification"}}, "R3": {}}, "facts": {}, "resources": []},
-            "items": [{"entry": "verification", "key": "day-69", "ref": {"$context": "verification"}, "kind": "evidence", "value": "按第二版标定逐格核对，第 69 天的柱高为 12。", "basis": [{"$context": "second"}], "source": {"instanceId": "I1", "workId": "resolve:1", "round": 1}}],
+            "materials": {"results": {"R2": {"conclusion": "已按第二版规则复核，原始清单中条目 A 为就绪。", "settledItem": {"$context": "second"}, "evidence": {"$context": "verification"}}, "R3": {}}, "facts": {}, "resources": []},
+            "items": [{"entry": "verification", "key": "item-a", "ref": {"$context": "verification"}, "kind": "evidence", "value": "按第二版规则核对标识和状态，条目 A 为就绪。", "basis": [{"$context": "second"}], "source": {"instanceId": "I1", "workId": "resolve:1", "round": 1}}],
             "actions": [],
-            "pinned": [{"entry": "dispute", "ref": {"$context": "second"}, "value": "另一标记指向相邻的柱子。", "basis": null}]
+            "pinned": [{"entry": "dispute", "ref": {"$context": "second"}, "value": "另一条备注引用了相邻的条目。", "basis": null}]
           }}
       ],
       "expect": ["OPEN:inspect:1", "OPEN:inspect:1", "OPEN:inspect:1", "OPEN:inspect:1", "OPEN:inspect:1", "OPEN:inspect:1", "OPEN:inspect:1", "OPEN:inspect:1", "OPEN:inspect:1", "OPEN:inspect:1", "OPEN:resolve:1", "OPEN:resolve:1", "OPEN:resolve:1", "OPEN:resolve:1", "OPEN:resolve:1", "OPEN:resolve:1", "OPEN:resolve:1", "OPEN:resolve:1", "OPEN:resolve:1", "OPEN:deliver:1", "OPEN:deliver:1", "DONE", "DONE"],
       "outcomes": ["registered", "registered", "VERSION_CONFLICT", "registered", "VERSION_CONFLICT", "STALE_VIEW", "registered", "registered", "work", "accepted", "work", "VERSION_CONFLICT", "work", "VERSION_CONFLICT", "registered", "rejected", "registered", "registered", "accepted", "work", "accepted", "progress"],
-      "final": {"conclusion": "按第二版标定重新核对，原图上第 69 天的柱高为 12。", "settledItem": {"id": "C3", "version": 2}, "evidence": {"id": "C6", "version": 1}}
+      "final": {"conclusion": "已按第二版规则复核，原始清单中条目 A 为就绪。", "settledItem": {"id": "C3", "version": 2}, "evidence": {"id": "C6", "version": 1}}
     },
     {
       "name": "reject-unreadable-handoff-and-correct",
-      "start": {"bindings": {"reader": "P1", "checker": "P2", "recipient": "P3"}, "input": {"brief": "核对图一第 69 天的读数。", "figure": "Fig-1"}},
+      "start": {"bindings": {"reader": "P1", "checker": "P2", "recipient": "P3"}, "input": {"brief": "核对示例清单中条目 A 的状态。", "record": "Sample-1"}},
       "events": [
-        {"op": "registerContext", "actor": "P1", "key": "private-reading", "entry": "privateNote", "businessKey": "day-69", "value": "首读为 12。", "as": "note"},
+        {"op": "registerContext", "actor": "P1", "key": "private-review", "entry": "privateNote", "businessKey": "item-a", "value": "初次检查发现状态为就绪。", "as": "note"},
         {"op": "submit", "actor": "P1", "key": "hand-private-ref", "output": {"kind": "report", "issue": {"$context": "note"}}},
         {"op": "getWork", "actor": "P1", "key": "correct-in-original-work", "requestId": "hand-private-ref", "expectWork": {
             "receipt": {"requestId": "hand-private-ref", "attemptId": "A1", "outcome": {
               "kind": "rejected", "reason": "Supply references permitted for this handoff.", "paths": ["/output/issue"]
             }},
-            "input": {"figure": "Fig-1"},
+            "input": {"record": "Sample-1"},
             "items": [
-              {"entry": "brief", "key": "commission", "kind": "evidence", "value": "核对图一第 69 天的读数。"},
-              {"entry": "privateNote", "key": "day-69", "ref": {"$context": "note"}, "kind": "evidence", "value": "首读为 12。"}
+              {"entry": "brief", "key": "commission", "kind": "evidence", "value": "核对示例清单中条目 A 的状态。"},
+              {"entry": "privateNote", "key": "item-a", "ref": {"$context": "note"}, "kind": "evidence", "value": "初次检查发现状态为就绪。"}
             ],
-            "actions": ["privateNote", "observations", "calibration", "dispute"]
+            "actions": ["privateNote", "observations", "criteria", "dispute"]
           }},
         {"op": "getWork", "actor": "P2", "key": "no-successor-opened", "expectWork": {
             "input": {},
@@ -219,16 +219,16 @@
             "actions": [],
             "pinned": []
           }},
-        {"op": "registerContext", "actor": "P1", "key": "release-issue", "entry": "dispute", "businessKey": "day-69", "value": "第 69 天的柱高需要复核。", "as": "releasedIssue"},
+        {"op": "registerContext", "actor": "P1", "key": "release-issue", "entry": "dispute", "businessKey": "item-a", "value": "条目 A 的状态需要复核。", "as": "releasedIssue"},
         {"op": "submit", "actor": "P1", "key": "corrected-handoff", "output": {"kind": "report", "issue": {"$context": "releasedIssue"}}},
         {"op": "getWork", "actor": "P2", "key": "read-corrected", "expectWork": {
             "inputSchema": {"item": "ref", "note?": "ref"},
             "input": {"item": {"$context": "releasedIssue"}},
             "items": [
-              {"entry": "brief", "key": "commission", "kind": "evidence", "value": "核对图一第 69 天的读数。"},
-              {"entry": "dispute", "key": "day-69", "ref": {"$context": "releasedIssue"}, "kind": "issue", "value": "第 69 天的柱高需要复核。", "state": "open"}
+              {"entry": "brief", "key": "commission", "kind": "evidence", "value": "核对示例清单中条目 A 的状态。"},
+              {"entry": "dispute", "key": "item-a", "ref": {"$context": "releasedIssue"}, "kind": "issue", "value": "条目 A 的状态需要复核。", "state": "open"}
             ],
-            "actions": ["observations", "calibration", "dispute", "verification"]
+            "actions": ["observations", "criteria", "dispute", "verification"]
           }}
       ],
       "expect": ["OPEN:inspect:1", "OPEN:inspect:1", "OPEN:inspect:1", "OPEN:inspect:1", "OPEN:inspect:1", "OPEN:inspect:1", "OPEN:resolve:1", "OPEN:resolve:1"],
@@ -237,10 +237,10 @@
     },
     {
       "name": "only-designated-issue-can-settle",
-      "start": {"bindings": {"reader": "P1", "checker": "P2", "recipient": "P3"}, "input": {"brief": "核对图一第 69 天的读数。", "figure": "Fig-1"}},
+      "start": {"bindings": {"reader": "P1", "checker": "P2", "recipient": "P3"}, "input": {"brief": "核对示例清单中条目 A 的状态。", "record": "Sample-1"}},
       "events": [
-        {"op": "registerContext", "actor": "P1", "key": "axis", "entry": "calibration", "businessKey": "axis", "value": "每格为 1。", "as": "calibration"},
-        {"op": "submit", "actor": "P1", "key": "wrong-kind", "output": {"kind": "report", "issue": {"$context": "calibration"}}},
+        {"op": "registerContext", "actor": "P1", "key": "status-rule", "entry": "criteria", "businessKey": "status-rule", "value": "核对清单中的条目标识。", "as": "criteria"},
+        {"op": "submit", "actor": "P1", "key": "wrong-kind", "output": {"kind": "report", "issue": {"$context": "criteria"}}},
         {"op": "getWork", "actor": "P2", "key": "wrong-kind-no-successor", "expectWork": {
             "input": {}, "items": [], "actions": [], "pinned": []
           }},
@@ -248,20 +248,20 @@
             "receipt": {"requestId": "wrong-kind", "attemptId": "A1", "outcome": {
               "kind": "rejected", "reason": "Supply references permitted for this handoff.", "paths": ["/output/issue"]
             }},
-            "input": {"figure": "Fig-1"},
+            "input": {"record": "Sample-1"},
             "items": [
-              {"entry": "brief", "key": "commission", "kind": "evidence", "value": "核对图一第 69 天的读数。"},
-              {"entry": "calibration", "key": "axis", "ref": {"$context": "calibration"}, "kind": "value", "value": "每格为 1。"}
+              {"entry": "brief", "key": "commission", "kind": "evidence", "value": "核对示例清单中条目 A 的状态。"},
+              {"entry": "criteria", "key": "status-rule", "ref": {"$context": "criteria"}, "kind": "value", "value": "核对清单中的条目标识。"}
             ]
           }},
-        {"op": "registerContext", "actor": "P1", "key": "real-issue", "entry": "dispute", "businessKey": "day-69", "value": "第 69 天的柱高需要复核。", "as": "correctIssue"},
+        {"op": "registerContext", "actor": "P1", "key": "real-issue", "entry": "dispute", "businessKey": "item-a", "value": "条目 A 的状态需要复核。", "as": "correctIssue"},
         {"op": "submit", "actor": "P1", "key": "correct-kind", "output": {"kind": "report", "issue": {"$context": "correctIssue"}}},
         {"op": "getWork", "actor": "P2", "key": "real-issue-assigned", "expectWork": {
             "input": {"item": {"$context": "correctIssue"}},
             "items": [
-              {"entry": "brief", "key": "commission", "kind": "evidence", "value": "核对图一第 69 天的读数。"},
-              {"entry": "calibration", "key": "axis", "ref": {"$context": "calibration"}, "kind": "value", "value": "每格为 1。"},
-              {"entry": "dispute", "key": "day-69", "ref": {"$context": "correctIssue"}, "state": "open"}
+              {"entry": "brief", "key": "commission", "kind": "evidence", "value": "核对示例清单中条目 A 的状态。"},
+              {"entry": "criteria", "key": "status-rule", "ref": {"$context": "criteria"}, "kind": "value", "value": "核对清单中的条目标识。"},
+              {"entry": "dispute", "key": "item-a", "ref": {"$context": "correctIssue"}, "state": "open"}
             ]
           }}
       ],

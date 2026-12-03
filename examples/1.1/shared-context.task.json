@@ -1,16 +1,16 @@
 {
   "protocolVersion": "1.1",
-  "taskId": "check-figure",
-  "goal": "核对论文图中的读数，把有证据的结论交给发起方。",
+  "taskId": "check-record",
+  "goal": "核对虚构清单中的条目状态，把有依据的结论交给发起方。",
   "roles": ["reader", "checker", "recipient"],
   "distinctRoles": [["reader", "checker"]],
-  "start": {"input": {"brief": "text", "figure": "text"}, "activity": "inspect", "with": {"figure": "start.figure"}},
+  "start": {"input": {"brief": "text", "record": "text"}, "activity": "inspect", "with": {"record": "start.record"}},
   "activities": {
     "inspect": {
       "assignee": "reader",
-      "goal": "登记证据和待核对的读数，交出这条事项的确切版本。",
+      "goal": "登记依据和待核对的条目状态，交出这条事项的确切版本。",
       "execution": {"kind": "rule"},
-      "input": {"figure": "text"},
+      "input": {"record": "text"},
       "output": {"variants": {"report": {"issue": "ref"}, "withNote": {"issue": "ref", "note": "ref"}}},
       "routes": [
         {
@@ -22,7 +22,7 @@
     },
     "resolve": {
       "assignee": "checker",
-      "goal": "根据原图核对指定争议，登记复核依据并提交结论。",
+      "goal": "根据原始清单核对指定争议，登记复核依据并提交结论。",
       "execution": {"kind": "rule"},
       "input": {"item": "ref", "note?": "ref"},
       "output": {"conclusion": "text", "settledItem": "ref", "evidence": "ref"},
@@ -45,7 +45,7 @@
     }
   },
   "sharedContext": {
-    "scopes": {"figure": {"parent": "$root", "subject": "start.figure"}},
+    "scopes": {"record": {"parent": "$root", "subject": "start.record"}},
     "entries": {
       "brief": {
         "scope": "$root",
@@ -53,21 +53,21 @@
         "valueType": "text",
         "initial": {"key": "commission", "from": "start.brief"}
       },
-      "privateNote": {"scope": "figure", "kind": "evidence", "valueType": "text"},
-      "observations": {"scope": "figure", "kind": "evidence", "valueType": "text"},
-      "calibration": {"scope": "figure", "kind": "value", "valueType": "text"},
-      "dispute": {"scope": "figure", "kind": "issue", "valueType": "text"},
-      "verification": {"scope": "figure", "kind": "evidence", "valueType": "text"}
+      "privateNote": {"scope": "record", "kind": "evidence", "valueType": "text"},
+      "observations": {"scope": "record", "kind": "evidence", "valueType": "text"},
+      "criteria": {"scope": "record", "kind": "value", "valueType": "text"},
+      "dispute": {"scope": "record", "kind": "issue", "valueType": "text"},
+      "verification": {"scope": "record", "kind": "evidence", "valueType": "text"}
     },
     "activities": {
       "inspect": {
-        "open": ["figure"],
-        "read": ["brief", "privateNote", "observations", "calibration", "dispute"],
-        "register": ["privateNote", "observations", "calibration", "dispute"]
+        "open": ["record"],
+        "read": ["brief", "privateNote", "observations", "criteria", "dispute"],
+        "register": ["privateNote", "observations", "criteria", "dispute"]
       },
       "resolve": {
-        "read": ["brief", "observations", "calibration", "dispute", "verification"],
-        "register": ["observations", "calibration", "dispute", "verification"]
+        "read": ["brief", "observations", "criteria", "dispute", "verification"],
+        "register": ["observations", "criteria", "dispute", "verification"]
       },
       "deliver": {"read": ["dispute", "privateNote", "verification"], "register": ["dispute"]}
     }

@@ -171,15 +171,15 @@ class PublishedReplayTests(unittest.TestCase):
         approve = {"approvedDraft": current}
         final = {"finished": True}
         self.check_variant(task, start, [
-            register("P1", "source", "source", "Reference manuscript."),
+            register("P1", "source", "source", "Reference record."),
             register("P1", "draft", "draft", "Original draft."),
             register("P1", "appendix", "appendix", "Original appendix."),
-            register("P1", "draft", "draft-new", "Draft with corrected figures.", expectedVersion=1),
+            register("P1", "draft", "draft-new", "Draft with corrected entries.", expectedVersion=1),
             submit("P1", "assign-materials", original),
             read("P2", "read-assignment", input=original, pinned=pinned,
                  actionInputs={"change": {"kind": "evidence", "valueType": "text"}}),
             submit("P2", "try-bypassing-approval", approve),
-            register("P2", "change", "report-change", "The new draft changes the reported figures.",
+            register("P2", "change", "report-change", "The new draft changes the listed entries.",
                      basis=[original["draft"], current]),
             {**read("P2", "read-report-receipt", input=original, pinned=pinned, contextReceipt={
                 "requestId": "report-change", "outcome": "registered", "ref": report,
@@ -234,14 +234,14 @@ class PublishedReplayTests(unittest.TestCase):
 
         def register(key, basis):
             step("registerContext", key, "registered", entry="verification", businessKey="check",
-                 value="Observed 12.", basis=basis, **{"as": key})
+                 value="Status confirmed.", basis=basis, **{"as": key})
             return {"$context": key}
 
         unlinked = register("unlinked", [])
         step("submit", "unlinked-proof", "rejected", output=dict(output, proof=unlinked), basis=[unlinked])
         old = register("old", [issue])
-        step("registerContext", "update", "registered", entry="dispute", businessKey="day-69",
-             value="Revised reading.", **{"as": "updated"})
+        step("registerContext", "update", "registered", entry="dispute", businessKey="item-a",
+             value="Revised finding.", **{"as": "updated"})
         output = dict(output, settledItem={"$context": "updated"})
         step("submit", "old-proof", "rejected", output=dict(output, proof=old), basis=[old])
         proof = register("checked", [output["settledItem"]])
@@ -266,7 +266,7 @@ class PublishedReplayTests(unittest.TestCase):
         first = {"$context": "first"}
         second = {"$context": "second"}
         register = {"op": "registerContext", "key": "verify", "actor": "P2", "entry": "verification",
-                    "businessKey": "reading", "value": "Observed 12.", "basis": [issue], "as": "first"}
+                    "businessKey": "finding", "value": "Status confirmed.", "basis": [issue], "as": "first"}
         submit = {"op": "submit", "actor": "P2", "key": "repeat", "basis": [first],
                   "output": {"conclusion": "repeat", "settledItem": issue, "evidence": first}}
         reused = dict(submit, key="reuse", output=dict(submit["output"], conclusion="Checked."))
@@ -318,11 +318,11 @@ class PublishedReplayTests(unittest.TestCase):
         start["sources"] = {"confirmation": "provider"}
         target = relay["routes"][0]["default"]
         task["waits"] = {"ready": {
-            "mode": "observe", "source": "confirmation", "semantics": "state", "subject": "start.figure",
+            "mode": "observe", "source": "confirmation", "semantics": "state", "subject": "start.record",
             "fact": {"ready": "bool"}, "when": ["fact.ready", "eq", True], "resume": target,
         }}
         relay["routes"][0]["default"] = {"wait": "ready"}
-        signal = {"op": "signal", "key": "ready", "source": "provider", "subject": start["input"]["figure"],
+        signal = {"op": "signal", "key": "ready", "source": "provider", "subject": start["input"]["record"],
                   "version": 1, "fact": {"ready": True}}
         self.check_variant(task, start, events[:-1] + [signal, read],
                            states[:-2] + ["WAIT:ready"] + states[-2:], outcomes[:-1] + ["resumed", "work"])
@@ -357,7 +357,7 @@ class PublishedReplayTests(unittest.TestCase):
         before["requestId"] = wrapped["key"]
         before["expectWork"].update(goal=None, receipt=None)
         self.check_variant(task, start,
-            [event["private-reading"], event["release-issue"], wrapped, wrapped, lookup, before, public, read, lookup],
+            [event["private-review"], event["release-issue"], wrapped, wrapped, lookup, before, public, read, lookup],
             ["OPEN:inspect:1"] * 7 + ["OPEN:resolve:1"] * 3,
             ["registered", "registered", "rejected", "rejected", "work", "progress", "accepted", "work", "progress"])
 
@@ -367,14 +367,14 @@ class PublishedReplayTests(unittest.TestCase):
         start["sources"] = {"confirmation": "provider"}
         task["activities"]["inspect"]["routes"] = [{"default": {"wait": "ready"}}]
         task["waits"] = {"ready": {
-            "mode": "observe", "semantics": "state", "source": "confirmation", "subject": "start.figure",
+            "mode": "observe", "semantics": "state", "source": "confirmation", "subject": "start.record",
             "fact": {"ready": "bool"}, "when": ["fact.ready", "eq", True],
             "resume": {"next": "resolve", "with": {"item": "out.issue"}}
         }}
-        signal = {"op": "signal", "source": "provider", "key": "confirmed", "subject": start["input"]["figure"],
+        signal = {"op": "signal", "source": "provider", "key": "confirmed", "subject": start["input"]["record"],
                   "version": 1, "fact": {"ready": True}}
         self.check_variant(task, start,
-            [event["private-reading"], event["hand-private-ref"], signal, signal, event["no-successor-opened"]],
+            [event["private-review"], event["hand-private-ref"], signal, signal, event["no-successor-opened"]],
             ["OPEN:inspect:1"] * 2 + ["WAIT:ready"] * 4,
             ["registered", "accepted", "not_matched(invalidated)", "not_matched(invalidated)", "progress"])
 
@@ -396,7 +396,7 @@ class PublishedReplayTests(unittest.TestCase):
         first = event["release-issue"]
         report = {**first, "key": "new-report", "value": "A second report for the same issue.", "as": "new-report"}
         other = {"$context": "other-issue"}
-        unrelated = {**first, "key": "other-issue", "businessKey": "day-68", "as": "other-issue"}
+        unrelated = {**first, "key": "other-issue", "businessKey": "item-b", "as": "other-issue"}
         open_issue = {"entry": "dispute", "key": first["businessKey"], "kind": "issue", "state": "open"}
         other_issue = {**open_issue, "key": unrelated["businessKey"], "ref": other}
         read = {"op": "getWork", "actor": "P2", "key": "read-nested-revision", "expectWork": {
@@ -433,12 +433,12 @@ class PublishedReplayTests(unittest.TestCase):
         inherited = {"$context": "inherited"}
         fresh = {"$context": "fresh"}
         record_inherited = {"op": "registerContext", "actor": "P1", "key": "inspect-observation",
-                            "entry": "observations", "businessKey": "axis", "value": "Inspection", "as": "inherited"}
+                            "entry": "observations", "businessKey": "status-rule", "value": "Inspection", "as": "inherited"}
         handoff = {**event["corrected-handoff"], "output": {**event["corrected-handoff"]["output"], "carried": inherited}}
         record_fresh = {**record_inherited, "actor": "P2", "key": "resolve-observation", "value": "Review", "as": "fresh"}
-        another_issue = {**event["release-issue"], "key": "another-issue", "businessKey": "day-70", "as": "other"}
+        another_issue = {**event["release-issue"], "key": "another-issue", "businessKey": "item-c", "as": "other"}
         submit = {"op": "submit", "actor": "P2", "key": "handoff-two-unreadable-fields",
-                  "output": {"conclusion": "Checked the reading.", "settledItem": issue, "newEvidence": fresh}}
+                  "output": {"conclusion": "Checked the entry.", "settledItem": issue, "newEvidence": fresh}}
         wrong_issue = {**submit, "key": "wrong-issue", "output": {**submit["output"], "settledItem": {"$context": "other"}}}
         read = {"op": "getWork", "actor": "P2", "key": "read-unsettled-issue", "expectWork": {
             "input": {"item": issue, "carried": inherited},
@@ -463,7 +463,7 @@ class PublishedReplayTests(unittest.TestCase):
         issue = event["corrected-handoff"]["output"]["issue"]
         evidence = {"$context": "verified"}
         record_evidence = {"op": "registerContext", "actor": "P2", "key": "verify-issue", "entry": "verification",
-                           "businessKey": "day-69", "value": "Checked the figure.", "basis": [issue], "as": "verified"}
+                           "businessKey": "item-a", "value": "Checked the record.", "basis": [issue], "as": "verified"}
         for conclusion, state, version in (("Needs another check.", "open", 1), ("Checked.", "closed", 2)):
             with self.subTest(conclusion=conclusion):
                 submit = {"op": "submit", "actor": "P2", "key": "resolve-result",
@@ -509,7 +509,7 @@ class PublishedReplayTests(unittest.TestCase):
         def forward(target, **mapping):
             return {"default": {"next": target, "with": mapping}}
 
-        edit = ["reading", "checked"]
+        edit = ["finding", "checked"]
         send_back = {"when": ["out.kind", "eq", "return"], "exit": {
             "return": "draft", "base": "in.draft", "edit": edit, "reason": "out.reason",
         }}
@@ -523,8 +523,8 @@ class PublishedReplayTests(unittest.TestCase):
             "activities": {
                 "intake": activity("writer", "Register the assigned issue.", {}, {"item": "ref"},
                                    [forward("draft", item="out.item")]),
-                "draft": activity("writer", "Revise the evidence and reading.", {"item": "ref"},
-                                  {"issue": "ref", "reading": "text", "checked": "ref"},
+                "draft": activity("writer", "Revise the evidence and finding.", {"item": "ref"},
+                                  {"issue": "ref", "finding": "text", "checked": "ref"},
                                   [forward("review", item="in.item", draft="result")]),
                 "review": activity("reviewer", "Review the supporting evidence.", review_inputs,
                                    {"variants": {"return": {"reason": "text"}, "forward": {}}},
@@ -554,7 +554,7 @@ class PublishedReplayTests(unittest.TestCase):
             outcomes.append(outcome)
             states.append(position or states[-1])
 
-        def register(actor, name, value, business_key="day-69"):
+        def register(actor, name, value, business_key="item-a"):
             step("registerContext", actor, name, "registered", entry="dispute",
                  businessKey=business_key, value=value, **{"as": name})
             return {"$context": name}
@@ -574,28 +574,28 @@ class PublishedReplayTests(unittest.TestCase):
                 "pinned": [{"ref": ref} for ref in historical],
             })
 
-        first = register("A", "issue-v1", "Check the reading for day 69.")
+        first = register("A", "issue-v1", "Check the status of item A.")
         submit("A", "assign-issue", {"item": first}, "OPEN:draft:1")
-        initial_draft = {"issue": first, "checked": first, "reading": "Initial reading."}
+        initial_draft = {"issue": first, "checked": first, "finding": "Initial finding."}
         submit("A", "first-draft", initial_draft, "OPEN:review:1")
-        second = register("B", "issue-v2", "Use the corrected scale.")
-        other = register("B", "unrelated-issue", "A separate reading is disputed.", business_key="day-68")
-        first_reason = "Recheck the scale."
+        second = register("B", "issue-v2", "Use the revised review criteria.")
+        other = register("B", "unrelated-issue", "An unrelated entry is disputed.", business_key="item-b")
+        first_reason = "Recheck the review criteria."
         submit("B", "review-return", {"kind": "return", "reason": first_reason}, "OPEN:draft:2")
         returned("read-first-return", "R2", initial_draft, first_reason, second, first)
         step("getWork", "B", "read-other-assignee-return", "progress", expectWork={
             "rework": None, "materials": None, "input": {}, "items": [], "pinned": [],
         })
         submit("A", "replace-fixed-issue", {"issue": other}, outcome="rejected")
-        revised = {"checked": second, "reading": "Corrected scale applied."}
+        revised = {"checked": second, "finding": "Revised criteria applied."}
         submit("A", "second-draft", revised, "OPEN:review:2")
         submit("B", "forward-revision", {"kind": "forward"}, "OPEN:approve:1")
-        third = register("C", "issue-v3", "Confirm the selected bar.")
-        second_reason = "Verify the exact bar."
+        third = register("C", "issue-v3", "Confirm the selected entry.")
+        second_reason = "Verify the record identifier."
         submit("C", "approval-return", {"kind": "return", "reason": second_reason}, "OPEN:draft:3")
         # Version 2 is reachable only through the returned baseline's checked field.
         returned("read-second-return", "R4", {**initial_draft, **revised}, second_reason, third, first, second)
-        submit("A", "third-draft", {"checked": third, "reading": "Selected bar verified."}, "OPEN:review:3")
+        submit("A", "third-draft", {"checked": third, "finding": "Selected entry verified."}, "OPEN:review:3")
         submit("B", "forward-final-draft", {"kind": "forward"}, "OPEN:approve:2")
         approved = {"kind": "accept", "checked": third, "summary": "Verified after both corrections."}
         submit("C", "close-other-issue", {**approved, "checked": other}, outcome="rejected")

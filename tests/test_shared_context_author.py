@@ -26,9 +26,9 @@ def branching_example():
     doc["start"]["activity"] = "choose"
     doc["activities"]["choose"] = {
         "assignee": "reader", "goal": "Choose which source should report the issue.",
-        "execution": {"kind": "rule"}, "input": {"figure": "text"}, "output": {"inspect": "bool"},
+        "execution": {"kind": "rule"}, "input": {"record": "text"}, "output": {"inspect": "bool"},
         "routes": [
-            {"when": ["out.inspect", "eq", True], "exit": {"next": "inspect", "with": {"figure": "in.figure"}}},
+            {"when": ["out.inspect", "eq", True], "exit": {"next": "inspect", "with": {"record": "in.record"}}},
             {"default": {"next": "alternative"}},
         ],
     }
@@ -38,7 +38,7 @@ def branching_example():
         "routes": [{"default": {"next": "resolve", "with": {"item": "out.finding"}}}],
     }
     doc["sharedContext"]["activities"]["alternative"] = {
-        "open": ["figure"], "read": ["dispute"], "register": ["dispute"],
+        "open": ["record"], "read": ["dispute"], "register": ["dispute"],
     }
     return doc
 
@@ -166,8 +166,8 @@ class SharedContextAuthorTests(unittest.TestCase):
 
     def test_grants_seeds_and_selectors_resolve_to_declared_names_and_types(self):
         replacements = [
-            ("sharedContext.scopes.figure.parent", "missing"),
-            ("sharedContext.scopes.figure.subject", "start.absent"),
+            ("sharedContext.scopes.record.parent", "missing"),
+            ("sharedContext.scopes.record.subject", "start.absent"),
             ("sharedContext.entries.dispute.scope", "missing"),
             ("sharedContext.entries.brief.initial.from", "start.absent"),
             ("sharedContext.entries.brief.valueType", "bool"),
@@ -213,17 +213,17 @@ class SharedContextAuthorTests(unittest.TestCase):
     def test_all_granted_scopes_have_resolvable_ancestor_subjects(self):
         doc = example()
         scopes = doc["sharedContext"]["scopes"]
-        scopes["figure"]["parent"] = "paper"
-        scopes["paper"] = {"parent": "$root", "subject": "start.figure"}
+        scopes["record"]["parent"] = "batch"
+        scopes["batch"] = {"parent": "$root", "subject": "start.record"}
         self.assert_invalid_publication(doc, "/activities/inspect/routes/0/exit/with/item")
-        doc["sharedContext"]["activities"]["inspect"]["open"].insert(0, "paper")
+        doc["sharedContext"]["activities"]["inspect"]["open"].insert(0, "batch")
         with TemporaryDirectory() as temp:
             db = Path(temp) / "definitions.db"
             receipt = author.publish(db, json.dumps(doc), doc, "publication", None)
             self.assertEqual(author.read(db, receipt["definition"])["document"], doc)
-        scopes["paper"]["subject"] = "in.figure"
-        self.assert_problem(doc, path="/sharedContext/scopes/paper/subject")
-        scopes["paper"]["parent"] = "figure"
+        scopes["batch"]["subject"] = "in.record"
+        self.assert_problem(doc, path="/sharedContext/scopes/batch/subject")
+        scopes["batch"]["parent"] = "record"
         self.assert_problem(doc)
 
     def test_settlement_checks_each_variant_that_can_take_the_route(self):
@@ -354,7 +354,7 @@ class SharedContextAuthorTests(unittest.TestCase):
 
                 grants["inspect"]["register"].append("dispute")
                 receipt = author.publish(db, json.dumps(doc), doc, "publication", None)
-                self.assertEqual(receipt["definition"], "check-figure@1")
+                self.assertEqual(receipt["definition"], "check-record@1")
                 self.assertEqual(author.read(db, receipt["definition"])["document"], doc)
 
     def test_publication_rejects_a_handoff_branch_without_its_own_issue_source(self):
@@ -369,7 +369,7 @@ class SharedContextAuthorTests(unittest.TestCase):
 
         # Opening is a side effect of registration. An earlier evidence entry
         # can open the same scope, but an unused open grant cannot.
-        grant = {"open": ["figure"], "read": ["observations"]}
+        grant = {"open": ["record"], "read": ["observations"]}
         doc["sharedContext"]["activities"]["choose"] = grant
         self.assert_problem(doc, path="/activities/alternative/routes/0/default/with/item")
         grant["register"] = ["observations"]
@@ -389,7 +389,7 @@ class SharedContextAuthorTests(unittest.TestCase):
             "routes": [{"default": {"next": "resolve", "with": {"item": "in.original"}}}],
         }
         grants = doc["sharedContext"]["activities"]
-        grants["forward"] = {"read": ["dispute", "brief"], "open": ["figure"], "register": ["dispute"]}
+        grants["forward"] = {"read": ["dispute", "brief"], "open": ["record"], "register": ["dispute"]}
         author.validate(doc)
         grants["alternative"] = {"read": ["brief"]}
         self.assert_invalid_publication(doc, "/activities/alternative/routes/0/default/with/original")
@@ -437,7 +437,7 @@ class SharedContextAuthorTests(unittest.TestCase):
         resolve["output"]["retry"] = "bool"
         resolve["routes"].insert(0, {
             "when": ["out.retry", "eq", True],
-            "exit": {"next": "inspect", "with": {"figure": "start.figure"}},
+            "exit": {"next": "inspect", "with": {"record": "start.record"}},
         })
         self.assert_invalid_publication(doc, "/activities/inspect/routes/0/exit/with/item")
 
@@ -479,16 +479,16 @@ class SharedContextAuthorTests(unittest.TestCase):
                     "name": activity,
                     "start": {
                         "bindings": {"reader": "P1", "checker": "P2", "recipient": "P3"},
-                        "input": {"brief": "Check the figure.", "figure": "Fig-1"},
+                        "input": {"brief": "Check the record.", "record": "Sample-1"},
                     },
                     "events": [
                         {"op": "submit", "actor": "P1", "key": "choose", "output": {"inspect": choice}},
                         {"op": "registerContext", "actor": "P1", "key": "register", "entry": "dispute",
-                         "businessKey": "day-69", "value": activity, "as": "branchIssue"},
+                         "businessKey": "item-a", "value": activity, "as": "branchIssue"},
                         {"op": "submit", "actor": "P1", "key": "handoff", "output": output},
                         {"op": "getWork", "actor": "P2", "key": "review", "expectWork": {"input": {"item": issue}}},
                         {"op": "registerContext", "actor": "P2", "key": "verify", "entry": "verification",
-                         "businessKey": "day-69", "value": "Checked the figure.", "basis": [issue],
+                         "businessKey": "item-a", "value": "Checked the record.", "basis": [issue],
                          "as": "branchVerification"},
                         {"op": "submit", "actor": "P2", "key": "resolve",
                          "output": {"conclusion": "Confirmed.", "settledItem": issue, "evidence": evidence},
@@ -516,7 +516,7 @@ class SharedContextAuthorTests(unittest.TestCase):
         route = doc["activities"]["resolve"]["routes"][0]
         rule = route["settle"]
         doc["sources"] = ["confirmation"]
-        wait = {"mode": "observe", "source": "confirmation", "subject": "start.figure", "semantics": "state",
+        wait = {"mode": "observe", "source": "confirmation", "subject": "start.record", "semantics": "state",
                 "fact": {"ready": "bool"}, "when": ["fact.ready", "eq", True], "resume": route["default"]}
         doc["waits"] = {"save": wait}
         route["default"] = {"wait": "save"}

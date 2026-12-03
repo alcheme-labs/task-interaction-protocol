@@ -1,16 +1,16 @@
 {
   "protocolVersion": "1.1",
-  "taskId": "check-figure",
-  "goal": "Check a reading against a figure and hand the supported conclusion to the requester.",
+  "taskId": "check-record",
+  "goal": "Verify an item status in a fictional checklist and hand the supported conclusion to the requester.",
   "roles": ["reader", "checker", "recipient"],
   "distinctRoles": [["reader", "checker"]],
-  "start": {"input": {"brief": "text", "figure": "text"}, "activity": "inspect", "with": {"figure": "start.figure"}},
+  "start": {"input": {"brief": "text", "record": "text"}, "activity": "inspect", "with": {"record": "start.record"}},
   "activities": {
     "inspect": {
       "assignee": "reader",
-      "goal": "Register the evidence and the disputed reading, then hand off the exact issue version.",
+      "goal": "Register the evidence and the disputed item status, then hand off the exact issue version.",
       "execution": {"kind": "rule"},
-      "input": {"figure": "text"},
+      "input": {"record": "text"},
       "output": {"variants": {"report": {"issue": "ref"}, "withNote": {"issue": "ref", "note": "ref"}}},
       "routes": [
         {
@@ -22,7 +22,7 @@
     },
     "resolve": {
       "assignee": "checker",
-      "goal": "Check the assigned dispute against the figure, record the verification evidence, and submit the conclusion.",
+      "goal": "Check the assigned dispute against the original checklist, record the verification evidence, and submit the conclusion.",
       "execution": {"kind": "rule"},
       "input": {"item": "ref", "note?": "ref"},
       "output": {"conclusion": "text", "settledItem": "ref", "evidence": "ref"},
@@ -45,7 +45,7 @@
     }
   },
   "sharedContext": {
-    "scopes": {"figure": {"parent": "$root", "subject": "start.figure"}},
+    "scopes": {"record": {"parent": "$root", "subject": "start.record"}},
     "entries": {
       "brief": {
         "scope": "$root",
@@ -53,21 +53,21 @@
         "valueType": "text",
         "initial": {"key": "commission", "from": "start.brief"}
       },
-      "privateNote": {"scope": "figure", "kind": "evidence", "valueType": "text"},
-      "observations": {"scope": "figure", "kind": "evidence", "valueType": "text"},
-      "calibration": {"scope": "figure", "kind": "value", "valueType": "text"},
-      "dispute": {"scope": "figure", "kind": "issue", "valueType": "text"},
-      "verification": {"scope": "figure", "kind": "evidence", "valueType": "text"}
+      "privateNote": {"scope": "record", "kind": "evidence", "valueType": "text"},
+      "observations": {"scope": "record", "kind": "evidence", "valueType": "text"},
+      "criteria": {"scope": "record", "kind": "value", "valueType": "text"},
+      "dispute": {"scope": "record", "kind": "issue", "valueType": "text"},
+      "verification": {"scope": "record", "kind": "evidence", "valueType": "text"}
     },
     "activities": {
       "inspect": {
-        "open": ["figure"],
-        "read": ["brief", "privateNote", "observations", "calibration", "dispute"],
-        "register": ["privateNote", "observations", "calibration", "dispute"]
+        "open": ["record"],
+        "read": ["brief", "privateNote", "observations", "criteria", "dispute"],
+        "register": ["privateNote", "observations", "criteria", "dispute"]
       },
       "resolve": {
-        "read": ["brief", "observations", "calibration", "dispute", "verification"],
-        "register": ["observations", "calibration", "dispute", "verification"]
+        "read": ["brief", "observations", "criteria", "dispute", "verification"],
+        "register": ["observations", "criteria", "dispute", "verification"]
       },
       "deliver": {"read": ["dispute", "privateNote", "verification"], "register": ["dispute"]}
     }

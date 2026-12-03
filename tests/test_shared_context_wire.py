@@ -111,7 +111,7 @@ class SharedContextWireTests(unittest.TestCase):
     def test_register_guards_and_exact_receipt(self):
         params = {
             "instanceId": "I", "workId": "W", "round": 1, "expectedViewSeq": 1,
-            "requestId": "register-1", "entry": "dispute", "key": "day-69", "value": "Check the unit."
+            "requestId": "register-1", "entry": "dispute", "key": "item-a", "value": "Check the status."
         }
         ref = {"id": "finding", "version": 1}
         receipt = {"requestId": "register-1", "ref": ref, "outcome": "registered"}
@@ -143,8 +143,8 @@ class SharedContextWireTests(unittest.TestCase):
             "work": work, "allowedActions": ["registerContext", "submitResult"],
             "context": {"actions": ["dispute"], "actionInputs": {"dispute": {"kind": "issue", "valueType": "text"}},
                         "items": [{
-                "entry": "dispute", "key": "day-69", "ref": {"id": "finding", "version": 1},
-                "kind": "issue", "state": "open", "value": "Check the unit."
+                "entry": "dispute", "key": "item-a", "ref": {"id": "finding", "version": 1},
+                "kind": "issue", "state": "open", "value": "Check the status."
             }]}
         }
         self.expect(True, envelope("1.1", "getWork", result=current))
@@ -192,7 +192,7 @@ class SharedContextWireTests(unittest.TestCase):
 
     def test_completed_work_can_resolve_exact_deliverable_references_without_actions(self):
         original = {"id": "finding", "version": 1}
-        pinned = {"entry": "dispute", "key": "day-69", "ref": original, "kind": "issue", "state": "open"}
+        pinned = {"entry": "dispute", "key": "item-a", "ref": original, "kind": "issue", "state": "open"}
         current = {**pinned, "ref": {**original, "version": 2}, "state": "closed",
                    "settledBy": {"instanceId": "I", "resultId": "R2"}}
         progress = {
@@ -224,9 +224,9 @@ class SharedContextWireTests(unittest.TestCase):
         self.expect(False, envelope("1.1", "getWork", result={**waiting, "context": context}))
 
     def test_work_materials_pair_each_exact_version_with_its_current_uses(self):
-        source = {"id": "manuscript-a", "version": 4}
-        draft = {"id": "manuscript-b", "version": 5}
-        appendix = {"id": "manuscript-c", "version": 2}
+        source = {"id": "document-a", "version": 4}
+        draft = {"id": "document-b", "version": 5}
+        appendix = {"id": "document-c", "version": 2}
         earlier = {**draft, "version": 4}
         newer = {**source, "version": 5}
         work = {
@@ -235,7 +235,7 @@ class SharedContextWireTests(unittest.TestCase):
             "execution": {"kind": "rule", "instructions": "Report a relevant new version before changing the basis."},
             "inputSchema": {"source": "ref", "draft": "ref", "comparison": "ref", "packet": "resultId"},
             "input": {"source": source, "draft": draft, "comparison": draft, "packet": "R1"},
-            "output": {}, "checks": [], "rework": {"base": "R2", "edit": ["draft"], "reason": "Review the figures."},
+            "output": {}, "checks": [], "rework": {"base": "R2", "edit": ["draft"], "reason": "Review the entries."},
         }
         read = {"kind": "capability", "name": "read-version"}
         resources = [
@@ -324,7 +324,7 @@ class SharedContextWireTests(unittest.TestCase):
             frozen = {**params, "basis": [{"id": "checked-evidence", "version": 2}]}
             self.expect(version == "1.1", envelope(version, "submitResult", params=frozen))
         self.expect(True, envelope("1.1", "submitResult", params={
-            **params, "basis": [{"id": "source-figure", "version": "rev-103"}]
+            **params, "basis": [{"id": "source-record", "version": "rev-103"}]
         }))
         self.expect(False, envelope("1.1", "submitResult", params={**params, "basis": [{"id": "current"}]}))
 
